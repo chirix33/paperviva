@@ -1,2 +1,8 @@
-AGENTS.md
 .env
+
+# Agents related files
+.claude/
+AGENTS.md
+
+# Unrelated documents
+papers/
