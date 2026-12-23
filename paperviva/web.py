@@ -1,0 +1,328 @@
+"""The local web app: one paper, one author.
+
+    .venv/Scripts/python -m paperviva.web                               the invented example, with fixed answers and no AI
+    .venv/Scripts/python -m paperviva.web --paper papers/<name>         a paper read with paperviva.reader
+    .venv/Scripts/python -m paperviva.web --paper examples/workflow --model qwen      the example, with an AI model
+
+It prints two links. The organiser's link opens everything. The author's link opens the interview only, and the report
+and chart once it is over. The server answers on this computer only, and no page loads anything from the internet. With an AI model, this program
+sends the manuscript and the answers to the service named on the pages.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+import socket
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from typing import Optional
+
+from pydantic import TypeAdapter
+
+from .interviewer import Interviewer
+from .llm import DEFAULT, MODELS, Model, Unavailable
+from .model import Graph, ScopeEntry
+from .report import build_report, to_markdown
+from .scripted import Scripted
+from .session import Interview, Refused
+from .views import chart_view, graph_view, paper_view, report_view
+
+ROOT = Path(__file__).parent
+PAGES = {"author": "interview.html", "organiser": "organiser.html"}
+TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+         ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png"}
+MAX_BODY = 1_000_000
+ENTRIES = TypeAdapter(list[ScopeEntry])
+
+
+class Unexpected(Exception):
+    """The request itself is wrong. Any other exception is a fault of ours."""
+
+
+class App:
+    """Everything the pages can ask for. No HTTP here."""
+
+    def __init__(self, paper: Path, runs: Path, model: Optional[Model] = None):
+        """Without a model: only the invented example, with its fixed answers."""
+        self.paper, self.runs, self.model = paper, runs, model
+        self.codes = self._codes(runs / "codes.json")
+        self._open()
+
+    def _open(self):
+        """An interview keeps its own copy of the paper and graph. Correcting the graph, or reading the paper again, never changes an interview that has begun."""
+        source, kept, files = self.paper, self.runs / "paper", ("graph.json", "manuscript.txt")
+        if (self.runs / "interview.json").exists() and all((kept / x).exists() for x in files):
+            if any((kept / x).read_bytes() != (source / x).read_bytes() for x in files):
+                print("The graph of this paper was changed after this interview began. The interview keeps the version it began with. A new interview will use the new one.", flush=True)
+            source = kept
+        self.graph = Graph.model_validate_json((source / "graph.json").read_text(encoding="utf-8"))
+        self.text = (source / "manuscript.txt").read_text(encoding="utf-8")
+        if source is not kept:
+            kept.mkdir(parents=True, exist_ok=True)
+            for x in files:
+                (kept / x).write_bytes((source / x).read_bytes())
+        model = self.model
+        self.helper = Interviewer(self.graph, self.text, model, self.runs / f"questions-{model.name}.json") if model else Scripted.load(self.paper)
+        self.interview = Interview(self.runs, self.graph, self.helper)
+        reader, name = self.runs / "model.txt", model.name if model else "none"
+        before = reader.read_text(encoding="utf-8") if reader.exists() else "none"
+        if not self.interview.record:
+            reader.write_text(name, encoding="utf-8")
+        elif before != name and not self.interview.finished:       # one interview, one model
+            raise ValueError(f"This interview was started with the model {before!r}. Start PaperViva with that one until it is finished.")
+
+    def prepare(self):
+        """Write the first questions for the graph page while the pages can already be used."""
+        def write():
+            try:
+                self.helper.prepare()
+            except Unavailable as e:
+                print(f"The questions for the graph page could not be written ({e}). It shows fixed ones for now.", flush=True)
+        if self.model:
+            Thread(target=write, daemon=True).start()
+
+    def _codes(self, file: Path) -> dict[str, str]:
+        """Kept, so that the links still work after a restart."""
+        if not file.exists():
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(json.dumps({role: secrets.token_urlsafe(12) for role in PAGES}), encoding="utf-8")
+        return json.loads(file.read_text(encoding="utf-8"))
+
+    def role(self, role: str, code: str) -> bool:
+        return role in PAGES and secrets.compare_digest(self.codes[role].encode(), code.encode())
+
+    def _report(self):
+        """Nothing before the interview is over, except that there is nothing yet (R2)."""
+        i = self.interview
+        if i.record and not i.finished:
+            raise Refused("The interview is still open. The report appears when it has ended.")
+        return build_report(self.graph, i.record.author if i.record else "author not named yet", i.record)
+
+    def get(self, role: str, what: str):
+        i = self.interview
+        if role == "author":
+            if what == "interview":
+                return i.author_view()
+            if not i.finished:                            # 7.5: nothing about the ranking before the end
+                raise Refused("This opens when the interview has ended.")
+        if what == "report":
+            return report_view(self._report())
+        if what == "report.md":
+            return to_markdown(self._report())
+        if what == "chart":
+            return chart_view(self.graph, i.record)
+        if role == "organiser":
+            if what == "graph":
+                return graph_view(self.graph, self.helper)
+            if what == "paper":
+                status = "damaged" if i.damaged else "finished" if i.finished else "open" if i.record else "not started"
+                return paper_view(self.graph, self.text) | {"status": status, "service": self.helper.service, "limit": i.limit, "author_link": f"/author/{self.codes['author']}/"}
+        raise Unexpected(what)
+
+    def post(self, role: str, what: str, body: dict):
+        i = self.interview
+        if role == "organiser":
+            if what != "start-again":
+                raise Unexpected(what)
+            with i.lock:
+                i.start_again()
+                before = self.graph
+                self._open()
+            if self.graph != before:
+                self.prepare()
+            return {}
+        try:                                              # only what the page sent. Our own faults must not look like its fault.
+            number = int(body["interview"])
+            if what in ("check-scope", "begin"):
+                sent = str(body["name"]), ENTRIES.validate_python(body["scope"])
+            elif what == "reply":
+                sent = int(body["turn"]), str(body["reply"]), str(body.get("text", "")), tuple(str(r) for r in body.get("not_mine", []))
+            elif what in ("pause", "resume", "stop"):
+                sent = ()
+            else:
+                raise Unexpected(what)
+        except (KeyError, TypeError, ValueError) as e:
+            raise Unexpected(what) from e
+        with i.lock:
+            if number != i.number:
+                raise Refused("This page belongs to an earlier interview. Here is the current one.")
+            found = getattr(i, what.replace("-", "_"))(*sent)
+            return found if what == "check-scope" else i.author_view()
+
+
+class Handler(BaseHTTPRequestHandler):
+    app: App
+    server_version, sys_version = "PaperViva", ""
+
+    def do_GET(self):
+        self._answer(False)
+
+    def do_POST(self):
+        self.unread = True
+        self._answer(True)
+        if self.unread:
+            self._let_go()
+
+    def _let_go(self):
+        """Closing while the page is still sending can also drop our answer, so take in the rest, within limits."""
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(1)
+            for _ in range(200):
+                if not self.rfile.read1(65536):
+                    break
+        except OSError:
+            pass
+
+    def _answer(self, posting: bool):
+        try:
+            # Another website could point its own name at this computer. Its requests would carry that name.
+            if (self.headers.get("Host") or "").rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"):
+                return self._send(403, "Not allowed.", "text/plain")
+            parts = self.path.split("?")[0].strip("/").split("/")
+            if parts[0] == "static" and len(parts) == 2 and not posting:
+                return self._file(parts[1])
+            if len(parts) < 2 or not self.app.role(parts[0], parts[1]):
+                return self._send(404, "Please open the full link that was printed when PaperViva started.", "text/plain")
+            role, rest = parts[0], parts[2:]
+            if not rest and not posting:
+                return self._file(PAGES[role])
+            if len(rest) != 2 or rest[0] != "api":
+                return self._send(404, "Not found.", "text/plain")
+            found = self.app.post(role, rest[1], self._body()) if posting else self.app.get(role, rest[1])
+            if isinstance(found, str):
+                return self._send(200, found, "text/markdown")
+            self._send(200, json.dumps(found, ensure_ascii=False), "application/json")
+        except Refused as e:
+            self._error(409, str(e))
+        except Unexpected:
+            self._error(400, "The page sent something we did not expect. Please reload it.")
+        except Exception as e:                            # V18: the reason can give the ranking away, so it goes to the terminal only
+            print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
+            self._error(500, "Something went wrong on our side. Nothing was lost. Please try again.")
+
+    def _body(self) -> dict:
+        size = self.headers.get("Content-Length") or "0"
+        if not (self.headers.get("Content-Type") or "").startswith("application/json") or not size.isascii() or not size.isdigit() or int(size) > MAX_BODY:
+            raise Unexpected("body")
+        try:
+            sent = self.rfile.read(int(size))
+            self.unread = False
+            body = json.loads(sent or b"{}")
+        except ValueError as e:
+            raise Unexpected("body") from e
+        if not isinstance(body, dict):
+            raise Unexpected("body")
+        return body
+
+    def _file(self, name: str):
+        file = ROOT / "web" / name
+        if file.parent != ROOT / "web" or file.suffix not in TYPES or not file.is_file():
+            return self._send(404, "Not found.", "text/plain")
+        self._send(200, file.read_bytes(), TYPES[file.suffix])
+
+    def _error(self, status: int, message: str):
+        self._send(status, json.dumps({"error": message}), "application/json")
+
+    def _send(self, status: int, text: str | bytes, kind: str):
+        data, kind = (text, kind) if isinstance(text, bytes) else (text.encode(), f"{kind}; charset=utf-8")
+        self.send_response(status)
+        for k, v in {"Content-Type": kind, "Content-Length": str(len(data)), "Cache-Control": "no-store",
+                     "Content-Security-Policy": "default-src 'self'", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *_):                            # addresses hold the codes
+        pass
+
+
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = os.name != "nt"                 # on Windows this would let two programs share one port
+
+
+def serve(app: App, port: int) -> ThreadingHTTPServer:
+    return Server(("127.0.0.1", port), type("Bound", (Handler,), {"app": app}))
+
+
+def only_one(runs: Path):
+    """Holds the folder while the returned file is open. Two programs on one folder could overwrite each other's interview.
+
+    The computer frees it when the program ends, also after a crash.
+    """
+    runs.mkdir(parents=True, exist_ok=True)
+    held = open(runs / "in-use.lock", "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            held.seek(0)
+            msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        held.close()
+        return None
+    return held
+
+
+def agreed(file: Path, model: Model, stop: float, yes: bool) -> bool:
+    """Asked once for each paper and service (section 15)."""
+    who = f"{model.kind.label}, reached through OpenRouter ({model.kind.id})"
+    print(f"The manuscript and the answers are sent to: {who}. They are asked not to keep the text and not to train on it. This may cost up to ${stop:.2f} for this paper.", flush=True)
+    if not yes and not (file.exists() and file.read_text(encoding="utf-8") == who):
+        try:
+            if input("Send them? [y/N] ").strip().lower() not in ("y", "yes"):
+                return False
+        except EOFError:
+            return False
+    file.write_text(who, encoding="utf-8")
+    return True
+
+
+def main():
+    a = argparse.ArgumentParser(description="PaperViva on this computer")
+    a.add_argument("--paper", type=Path, default=ROOT.parent / "examples" / "workflow", help="a folder made by paperviva.reader")
+    a.add_argument("--model", choices=[*MODELS, "none"], help=f"the AI model. Default: {DEFAULT}, or none for the invented example")
+    a.add_argument("--stop", type=float, default=1.0, help="stop using the AI service after this many dollars for one paper")
+    a.add_argument("--runs", type=Path, help="where the interview is saved. Default: a folder for each paper in runs/")
+    a.add_argument("--port", type=int, default=8765)
+    a.add_argument("--yes", action="store_true", help="send the manuscript to the AI service without asking")
+    o = a.parse_args()
+    if not (o.paper / "graph.json").exists():
+        sys.exit(f"There is no graph.json in {o.paper}. Read the paper first: python -m paperviva.reader paper.pdf")
+    scripted = (o.paper / "script.json").exists()
+    name = o.model or ("none" if scripted else DEFAULT)
+    if name == "none" and not scripted:
+        sys.exit("This paper needs an AI model, because it has no fixed answers.")
+    # The example with fixed answers and the example with a model are different interviews.
+    o.runs = o.runs or ROOT.parent / "runs" / ("example" if name == "none" else o.paper.resolve().name)
+    held = only_one(o.runs)
+    if not held:
+        sys.exit(f"PaperViva is already running with the folder {o.runs}. Use that window, or stop it first.")
+    model = None if name == "none" else Model(name, o.runs / "ai-calls.jsonl", o.stop)
+    if model and not agreed(o.runs / "agreed.txt", model, o.stop, o.yes):
+        sys.exit("Nothing was sent.")
+    try:
+        app = App(o.paper, o.runs, model)
+    except ValueError as e:
+        sys.exit(str(e))
+    try:
+        server = serve(app, o.port)
+    except OSError:
+        sys.exit(f"Port {o.port} is already in use. Choose another one, for example: --port {o.port + 1}")
+    for role in ("organiser", "author"):
+        print(f"{role:>9}: http://127.0.0.1:{server.server_port}/{role}/{app.codes[role]}/", flush=True)
+    app.prepare()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
