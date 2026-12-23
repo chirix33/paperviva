@@ -6,5 +6,15 @@ AGENTS.md
 
 # Unrelated documents
 papers/
-docs/design_spec.md
+docs/
 starting_doc_*.md
+# Local Python files
+.venv/
+__pycache__/
+.pytest_cache/
+
+# Saved interviews and links
+runs/
+
+examples/
+experiments/
