@@ -19,7 +19,7 @@ from .importance import may_ask, rank_topics
 from .llm import Model, NoUsableReply, Unavailable, data, together
 from .model import Checklist, Graph, Item, Match, Move, Node, QType, Reading, Record, Replied, ReplyKind, ScopeEntry
 from .scripted import PLAIN, PLAIN_PROBE
-from .transcript import Facts, Turn, facts
+from .transcript import MET, Facts, Turn, facts
 
 GENERAL = {
     "ask_again": "Sorry, I did not follow that. Could you put it another way?", "neutral": "Is there anything you would like to add?",
@@ -32,6 +32,9 @@ PERSONAL = re.compile(r"\b(did you (really|actually|personally|yourself)|who (wr
 STRAIGHT = str.maketrans("‘’‚“”„\u00a0–—", "'" * 3 + '"' * 3 + " --")        # one character for one, so positions stay the same
 BEST = ("met_checked", "met_unchecked", "differs", "restates", "undetermined", "not_shown")      # which of two readings of one point counts
 NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+COUNT = re.compile(r"\b(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozen)\b", re.I)
+# A first question that brings its own change ("if several experts had ...") has already given half of the answer.
+SUPPOSES = re.compile(r"\bif\b(?! any)|\bhad (?:you|we|the|each|it|they)\b|\b(?:rather than|instead of)\b", re.I)
 YOU_SAID = re.compile(r"\byou(?:'ve| have)? (?:also |just |already |earlier )?(?:mentioned|said|noted|described|explained|told|pointed out|stated)\b([^?;—–]*)", re.I)
 WORD = re.compile(r"[^\W_]+(?:[.'’]\w+)*")
 ASKS = {
@@ -56,8 +59,17 @@ REASONING = {
                             ("Explains how or why it might differ", "how or why it might differ")],
 }
 
+CHANGES, EXPLAINS = ({points[k][1] for (y, _), points in REASONING.items() if y == "critique"} for k in (0, 1))
+
 # Always on the Explain list: a good answer that nobody expected is still an answer to the question (R5).
 ANY_ANSWER = "a specific answer to the question"
+
+# What the judge is also told about one point, because it was misread in a real interview.
+NOTES = {
+    ANY_ANSWER: "  A part is enough: one definite fact about what the question asks meets it, even if the rest stays open. An answer that corrects the question, or says that something else does the work, meets it too.\n",
+    "another option or a cost": "  The other option must be another way to do what this choice does. Example, for a study with one reviewer for each text: \"two reviewers would have cost more\" meets this point; "
+                                "\"it was for a short workshop, not a journal\" is only a reason, because a journal is not another way to review.\n",
+}
 
 EFFECT = {"reverses": "would turn around: the opposite would be true.", "removes": "would no longer follow.", "weakens": "would still hold, but less clearly.",
           "strengthens": "would hold even more clearly.", "unchanged": "would stay the same."}
@@ -354,9 +366,12 @@ Reply with {{"answers": ["...", "...", "..."]}}."""
         }[kind]
         if type == "explain" and kind == "ask" and not how:
             aim += " Go to the core of the statement. Do not ask for a name, a list or a number: that would only test memory."
+            aim += " Ask only what the authors can know from their own study, not what it might say about the world in general."
+        if type != "explain" and kind in ("ask", "re_ask"):
+            aim += " Leave it to the author to come up with a change, a case or another option: do not name one, and do not use the word \"if\"."
         if type == "justify" and kind in ("ask", "re_ask") and n.reason and n.reason.stated:
             aim += " The paper already gives a reason, so ask for something it does not give: what would have been lost or gained with another choice."
-        numbers = set(NUMBER.findall(n.text + " " + said))
+        numbers = set(NUMBER.findall(n.text + " " + said)) | {x.lower() for x in COUNT.findall(n.text + " " + said + " " + self._passages(n))}
         why = ""
         for _ in range(3):
             task = f"""Write a question for an interview with an author of a paper, about this statement in it.
@@ -369,7 +384,8 @@ Rules for every question:
 - Speak to the author as "you". Plain, friendly words, as one colleague to another. No praise, no pressure.
 - The author must understand it without looking at the paper: name the thing you ask about. Never say "this statement" or name a section, table or figure.
 - State nothing about the paper that is not in the passages or the statement above, and take care not to turn a fact around. Say "might" or "could" for anything that is only possible.
-- Write "you said" or "you mentioned" only about something in the author's own answers above, never about something in the paper.
+- Write "you said" or "you mentioned" only about something in the author's own answers above, never about something in the paper.{"" if said else " The author has said nothing about this yet, so do not write it at all."}
+- Use no figures except those in the statement or in the author's answers. A number in words, such as "three", must be right.
 - Never hint at the answer you have in mind, and never mention a weakness or an alternative yourself. So no "rather than ...", "instead of ..." or "without ...".
 - It cannot be answered with yes or no{"." if type == "explain" else ", or by copying one sentence from the paper."}
 - Never ask who did the work, how much effort it took, or whether AI was used.
@@ -379,7 +395,7 @@ Reply with {{"questions": ["...", "...", "..."]}}: three different ways to ask i
             def check(d):
                 return [] if isinstance(d["questions"], list) and d["questions"] and all(isinstance(q, str) for q in d["questions"]) else ["questions must be a list of three texts"]
             found = self.model.ask(f"question {topic} {type} {kind}", task, check, most=1500)["questions"]
-            good = [flat(q) for q in found if self._well_formed(q, asked, numbers) and really_said(q, [t.reply.text for t in turns if t.reply and t.reply.text])]
+            good = [flat(q) for q in found if self._well_formed(q, asked, numbers) and (type == "explain" or kind not in ("ask", "re_ask") or not SUPPOSES.search(q)) and really_said(q, [t.reply.text for t in turns if t.reply and t.reply.text])]
             best, wrong = self._confirmed_question(good, type, wants, topic, focus, items, last.reply.text if last and last.reply and kind == "probe" else "") if good else (None, [])
             if best:
                 return best
@@ -389,7 +405,7 @@ Reply with {{"questions": ["...", "...", "..."]}}: three different ways to ask i
     @staticmethod
     def _well_formed(q: str, asked: list[str], numbers: set[str]) -> bool:
         return q.count("?") == 1 and q.strip().endswith("?") and 4 <= len(q.split()) <= 40 and flat(q).lower() not in [a.lower() for a in asked] \
-            and set(NUMBER.findall(q)) <= numbers and not re.search(r"\b(section|table|figure|fig|appendix|this statement|the paper says)\b", q, re.I) and not PERSONAL.search(q)
+            and set(NUMBER.findall(q)) | {x.lower() for x in COUNT.findall(q)} <= numbers and not re.search(r"\b(section|table|figure|fig|appendix|this statement|the paper says)\b", q, re.I) and not PERSONAL.search(q)
 
     def _confirmed_question(self, questions: list[str], type: QType, wants: str, topic: str, focus: str, items: list[Item], answer: str) -> tuple[Optional[str], list[str]]:
         """The question to use, or why each was refused. This call sees the checklist; the writer never does, so the reasons name only the rule."""
@@ -481,6 +497,10 @@ Reply with {{"questions": [{{"n": 1, "why": "", "one_thing": true, "right": true
         every = together(lambda i=i, q=q: self._judge(asked.text, text, current[i], q, about[i]) for i, qs in quotes.items() for q in qs)
         judged = [min((r for r in every if r.item == i), key=lambda r: BEST.index(r.result)) for i in quotes]
         readings = [r for r in judged if r.result not in ("not_shown", "undetermined") or r.item in [i.id for i in mine]]
+        # "How or why" is about a change that the author named. Without one, words from an answer to another question explain something else.
+        named = {i.id for i in f.checklists[asked.topic].items if i.label in CHANGES and (f.items[i.id].met or any(r.item == i.id and r.result in MET for r in readings))}
+        if asked.type != "critique" and not named:
+            readings = [r for r in readings if r.item not in current or current[r.item].label not in EXPLAINS]
         lost = set().union(*(r[2] for r in readers))        # something may be there that we could not pin down, so we do not say that it is missing
         readings += [Reading(item=i.id, result="undetermined" if i.id in lost else "not_shown") for i in mine if i.id not in quotes]
         return Replied(turn=asked.turn, reply="answer", text=text, readings=readings)
@@ -542,7 +562,7 @@ Reply with {{"kind": "answer", "found": [{{"n": 1, "quote": "..."}}, ...]}}."""
 {data("what the paper says", chr(10).join(f"{k}: {t}" for k, t in facts_.items()) or "nothing about this point")}
 Choose one "verdict":
 - "meets": the words do what the point asks. The rest of the answer only helps to understand them: the words themselves must carry the point, not just announce or conclude it ("so I trust it" gives no grounds).{" They must agree with what the paper says." if item.kind == "content" else " The answer does not have to be one the paper gives, and a few words can be enough. Read them together with the question: what the question names does not have to be repeated. They must say something definite: a property, an aim, a risk, a fact or a case. A reason may be a principle that also holds elsewhere, if it tells why this was chosen and not something else. Praise or custom that could be said of any choice is not enough. Example, for a study that watered plants at night: \"less of it evaporates\" gives a reason; \"it is good practice and gives more reliable results\" does not."}
-  Judge this one point only, not whether the answer is good. A point that asks to explain why needs a reason or a mechanism, not only the outcome. A point that asks for a cost or an alternative needs one, not only an argument in favour. A point that asks where a choice would work less well is not met by an argument for the choice.
+{NOTES.get(item.label, "")}{"  Measure the words against the question inside the point. Another question was asked last.\n" if item.label == ANY_ANSWER and question not in item.text else ""}  Judge this one point only, not whether the answer is good. A point that asks to explain why needs a reason or a mechanism, not only the outcome. A point that asks for a cost or an alternative needs one, not only an argument in favour. A point that asks where a choice would work less well is not met by an argument for the choice.
 - "conflicts": the words state something that contradicts a statement under "what the paper says". Name it in "id". This includes the opposite of the point, or another version of the same fact: another group, number, direction or order of events. Do not call that "does_not_meet". A different opinion, a doubt or an extra detail is not a conflict.
 - "does_not_meet": the words do not do what the point asks, only repeat the question, say too little to tell, or have nothing to do with the statement the point is about.
 - "unclear": the words could be read both ways.
@@ -566,7 +586,25 @@ Reply with {{"why": "your reason in at most 20 words", "verdict": "...", "confir
         if d["verdict"] == "meets":
             matched = [known[k][1] for k in self._confirming(quote, answer, {k: facts_[k] for k in d["confirmed_by"] or []})] if item.kind == "open" else []
             return Reading(item=item.id, result="met_checked" if item.kind == "content" or matched else "met_unchecked", quote=quote, matched=matched)
+        if d["verdict"] == "does_not_meet" and item.label == ANY_ANSWER and self._corrects(item.text, quote):
+            return Reading(item=item.id, result="met_unchecked", quote=quote)
         return Reading(item=item.id, result="not_shown" if d["verdict"] == "does_not_meet" else "undetermined")
+
+    def _corrects(self, point: str, quote: str) -> bool:
+        """A question can take something wrong for granted. The judge often called a correction "no answer", so this asks for nothing else."""
+        task = f"""A question can take something wrong for granted. Does the author's answer correct that?
+{data("question", point.partition(": ")[2].strip('"'))}
+{data("answer", quote)}
+Reply with true only if both hold:
+1. The answer says that something in the question is not so, or that something else does what the question gives to this thing.
+2. The answer says what is so instead, as a definite fact about how it works.
+Not enough: praise, a general remark, a doubt without a fact, or words about another subject.
+Example: "How does the night watering keep insects away?" is corrected by "It only saves water. The nets keep the insects away."
+Reply with {{"why": "at most 20 words", "corrects": true or false}}."""
+        try:
+            return self.model.ask("correction", task, lambda d: [] if isinstance(d["corrects"], bool) else ["corrects must be true or false"], most=1000)["corrects"]
+        except NoUsableReply:
+            return False
 
     def _contradicts(self, question: str, quote: str, answer: str, n: Node) -> bool:
         """A second opinion, because a wrong "differs from the manuscript" is the worst thing a report can say about an author."""

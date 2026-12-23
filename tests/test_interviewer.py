@@ -6,9 +6,9 @@ from time import monotonic, sleep
 
 import pytest
 
-from paperviva.interviewer import ANY_ANSWER, REASONING, SAFE_LABEL, Interviewer, restates, sentence, words
+from paperviva.interviewer import ANY_ANSWER, CHANGES, EXPLAINS, REASONING, SAFE_LABEL, Interviewer, restates, sentence, words
 from paperviva.llm import MODELS, LimitReached, Model, NoUsableReply, Unavailable, _post, data, together
-from paperviva.model import Asked, Graph, Inconsistency, Record, ScopeEntry
+from paperviva.model import Asked, Graph, Inconsistency, Item, Record, ScopeEntry
 from paperviva.scripted import PLAIN_PROBE
 from paperviva.session import Interview, Refused
 from paperviva.transcript import facts
@@ -423,6 +423,57 @@ def test_badly_formed_questions_are_refused_by_code(bad):
 def test_a_question_that_the_second_call_refuses_is_not_asked():
     no = {"n": 1, "why": "", **dict.fromkeys(("one_thing", "nothing_new", "no_hint", "right_kind", "useful"), True), "right": False}
     assert ask(ai(question_check={"questions": [no]}), "How does this way of counting work?") is None
+
+
+@pytest.mark.parametrize("kind, type, question, fine", [
+    ("ask", "critique", "How would the result differ if several people had counted the tasks?", False),
+    ("ask", "critique", "Where could this way of counting break down?", True),
+    ("ask", "justify", "Why did you count every task rather than only the finished ones?", False),
+    ("ask", "justify", "What led you to count every task?", True),
+    ("ask", "critique", "Where could counting break down in your seven settings?", False),        # a number in words that the paper does not give
+    ("probe", "critique", "What would happen to the count if that were so?", True),              # the author has already named the change
+])
+def test_a_first_question_names_no_change_and_no_wrong_number(kind, type, question, fine):
+    ok = {"n": 1, "why": "", **dict.fromkeys(("one_thing", "right", "nothing_new", "no_hint", "right_kind", "useful"), True)}
+    a = ai(question={"questions": [question]}, question_check={"questions": [ok]})
+    c = next(c for c in SAVED.checklists if c.topic == "W1")
+    turns = [] if kind == "ask" else facts(asked("W1", "critique")).turns
+    assert a._write("W1", c.focus, type, kind, turns, [], []) == (question if fine else None)
+
+
+@pytest.mark.parametrize("type, change_too, counts", [("explain", False, False), ("explain", True, True), ("critique", False, True)])
+def test_how_or_why_counts_only_with_a_change_unless_it_was_asked_for(type, change_too, counts):
+    said, record = "It stops when a file was edited.", asked("W1", type)
+    names = {"Q1": min(CHANGES), "Q2": min(EXPLAINS)}
+    record = record.model_copy(update={"checklists": [c.model_copy(update={"items": [i.model_copy(update={"label": names.get(i.id, i.label)}) for i in c.items]}).seal() for c in record.checklists]})
+    items = facts(record).checklists["W1"].items
+    change, why = (next(i for i in items if i.label in labels) for labels in (CHANGES, EXPLAINS))
+    wanted = [why.text] + [change.text] * change_too
+    judge = lambda task: MEETS if any(x in task.split('name="point"')[1][:300] for x in wanted) else MISSES
+    every = {"kind": "answer", "found": [{"n": n, "quote": said} for n in range(1, 40)]}
+    def reading(task):
+        n = max(int(x) for x in re.findall(r"^(\d+)\. ", task.split('name="points"')[1], re.M))
+        return {"kind": "answer", "found": every["found"][:n]}
+    found = results(ai(reading=reading, second=reading, judging=judge).read(record, said))
+    assert (found.get(why.id) == "met_unchecked") == counts
+
+
+@pytest.mark.parametrize("corrects, result", [(True, "met_unchecked"), (False, "not_shown")])
+def test_an_answer_that_corrects_the_question_counts_as_an_answer(corrects, result):
+    a = ai(judging=MISSES, correction={"why": "", "corrects": corrects})
+    point = lambda label: Item(id="X", type="explain", kind="open", text='Says something specific that answers this question, or a part of it: "How does it hide them?"', label=label)
+    judge = lambda label: a._judge("How does it hide them?", "It does not. The lock does.", point(label), "It does not. The lock does.", "").result
+    assert judge(ANY_ANSWER) == result and judge("a reason for this choice") == "not_shown"
+    task, = [t for tag, t in a.model.seen if tag == "correction"]
+    assert "How does it hide them?" in task and "Says something specific" not in task
+
+
+def test_the_judge_gets_the_notes_for_the_two_points_that_were_misread():
+    a = ai(judging=MISSES)
+    for label, text in (("another option or a cost", "two reviewers would have cost more"), (ANY_ANSWER, "A part is enough"), ("a reason for this choice", None)):
+        a._judge("Why?", "Because.", Item(id="X", type="justify", kind="open", text="A point", label=label), "Because.", "")
+        task = [t for tag, t in a.model.seen if tag == "judging"][-1]
+        assert (text in task) if text else not any(x in task for x in ("A part is enough", "two reviewers"))
 
 
 def test_the_interview_goes_on_with_fixed_questions(tmp_path):

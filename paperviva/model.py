@@ -339,6 +339,26 @@ class Reading(Strict):
     manuscript_quote: Optional[str] = None   # for "differs"
 
 
+class PaperWords(Strict):
+    page: Optional[int] = None               # None: this paper was saved without its page breaks
+    quote: str                               # word for word from the manuscript (R8)
+
+
+class Point(Strict):
+    """One thing an author said, compared with the whole text of the paper. It is about the paper and never changes an outcome."""
+    turn: int = Field(ge=1)
+    quote: str                               # word for word from the answer (R8)
+    result: Literal["same", "part", "different", "not_found", "unclear"]
+    paper: Optional[PaperWords] = None       # for "same", "part" and "different"
+
+
+class PaperCheck(Strict):
+    """Kept beside the record, not in it: the interview never reads it."""
+    mark: str                                # the paper and the answers it was made from
+    model: str
+    points: list[Point] = []
+
+
 class Asked(Strict):
     event: Literal["asked"] = "asked"
     turn: int = Field(ge=1)
