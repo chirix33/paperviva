@@ -246,12 +246,12 @@ def has_symbols(quote: str) -> bool:
 
 # ---------- from the file to tidy pages ----------
 
-def read_pdf(path) -> Document:
-    path = Path(path)
-    if not path.is_file():
-        raise CannotRead(f"There is no file at {path}.")
+def read_pdf(source) -> Document:
+    """`source`: where the file is, or its content."""
+    if not isinstance(source, bytes) and not Path(source).is_file():
+        raise CannotRead(f"There is no file at {source}.")
     try:
-        pdf = pdfium.PdfDocument(path.read_bytes())
+        pdf = pdfium.PdfDocument(source if isinstance(source, bytes) else Path(source).read_bytes())
     except pdfium.PdfiumError as e:
         if "password" in str(e).lower() or "security" in str(e).lower():
             raise CannotRead("This PDF is locked with a password. Save a copy without the password and try again.") from None
@@ -271,7 +271,8 @@ def read_pdf(path) -> Document:
 def tidy(raw: list[str]) -> Document:
     """Page texts as they come out of the PDF, made into a Document."""
     raw = [EMAIL.sub("", p) for p in raw]                 # nobody needs them, and the text goes to an AI service
-    pages = [_without_edges(p, repeated) for repeated in [_repeated_edges(raw)] for p in map(_lines, raw)]
+    split = _without_line_numbers([_lines(p) for p in raw])
+    pages = [_without_edges(p, repeated) for repeated in [_repeated_edges(split)] for p in split]
     whole = re.sub(rf"[^\W\d_]+[{CUT}-] [^\W\d_]+", " ", " ".join(" ".join(p) for p in pages))      # halves of split words are not words
     words = Counter(re.findall(r"[^\W\d_]+(?:-[^\W\d_]+)*", whole.lower()))
     texts, headings, at = [], [], 0
@@ -296,10 +297,28 @@ def _shape(line: str) -> str:
     return re.sub(r"\d+", "#", line)
 
 
-def _repeated_edges(raw: list[str]) -> set[str]:
+def _without_line_numbers(pages: list[list[str]]) -> list[list[str]]:
+    """Review copies print a number beside every line. They come out as lines of their own that count up: 1, 2, 3, on into the next page."""
+    out, last = [], None                                  # the last line number on the pages before
+    for lines in pages:
+        runs, drop = [], set()
+        for i in (i for i, x in enumerate(lines) if re.fullmatch(r"\d{1,5}", x)):
+            if runs and int(lines[i]) == int(lines[runs[-1][-1]]) + 1:
+                runs[-1].append(i)
+            else:
+                runs.append([i])
+        for run in runs:
+            if len(run) >= 20 or len(run) > 1 and last is not None and int(lines[run[0]]) == last + 1:      # a short last page goes on counting
+                drop.update(run)
+                last = int(lines[run[-1]])
+        out.append([x for i, x in enumerate(lines) if i not in drop])
+    return out
+
+
+def _repeated_edges(pages: list[list[str]]) -> set[str]:
     """Running headers, footers and page numbers: the same line, apart from figures, at the edge of many pages."""
-    seen = Counter(s for p in raw for lines in [_lines(p)] for s in {_shape(x) for x in lines[:2] + lines[-2:]})
-    return {s for s, n in seen.items() if n >= max(3, len(raw) * 0.3)}
+    seen = Counter(s for lines in pages for s in {_shape(x) for x in lines[:2] + lines[-2:]})
+    return {s for s, n in seen.items() if n >= max(3, len(pages) * 0.3)}
 
 
 def _without_edges(lines: list[str], repeated: set[str]) -> list[str]:

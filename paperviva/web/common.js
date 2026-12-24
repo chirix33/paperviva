@@ -40,5 +40,8 @@ async function call(what, options) {
 export const get = what => call(what);
 export const post = (what, body = {}) => call(what, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
+/** The name goes along in a form that every header can hold. */
+export const sendPdf = (what, file) => call(what, { method: "POST", headers: { "Content-Type": "application/pdf", "X-File-Name": encodeURIComponent(file.name) }, body: file });
+
 export const pages = list => list.length ? (list.length > 1 ? "pages " : "page ") + list.join(", ") : "";
 export const failed = error => h("p", { class: "notice", role: "alert" }, error.message);

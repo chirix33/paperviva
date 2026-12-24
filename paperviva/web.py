@@ -1,10 +1,10 @@
-"""The local web app: one paper, one author.
+"""The local web app: one author for each paper.
 
     .venv/Scripts/python -m paperviva.web                               the invented example, with fixed answers and no AI
     .venv/Scripts/python -m paperviva.web --paper papers/<name>         a paper read with paperviva.reader
     .venv/Scripts/python -m paperviva.web --paper examples/workflow --model qwen      the example, with an AI model
 
-It prints two links. The organiser's link opens everything. The author's link opens the interview only, and the report
+It prints two links. The organiser's link opens everything, and there a PDF can be added and other papers opened. Each paper has its own two links. The author's link opens the interview only, and the report
 and chart once it is over. The server answers on this computer only, and no page loads anything from the internet. With an AI model, this program
 sends the manuscript and the answers to the service named on the pages.
 """
@@ -19,12 +19,14 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
-from typing import Optional
+from typing import Callable, Optional
+from urllib.parse import unquote
 
 from pydantic import TypeAdapter
 
+from .adding import Adding
 from .interviewer import Interviewer
-from .llm import DEFAULT, MODELS, Model, Unavailable
+from .llm import DEFAULT, MODELS, READS_PAPERS, Model, Unavailable
 from .model import Graph, ScopeEntry
 from .papercheck import PaperReader, load, mark
 from .report import build_report, to_markdown
@@ -36,7 +38,7 @@ ROOT = Path(__file__).parent
 PAGES = {"author": "interview.html", "organiser": "organiser.html"}
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png"}
-MAX_BODY = 1_000_000
+MAX_BODY, MAX_PDF = 1_000_000, 50_000_000
 ENTRIES = TypeAdapter(list[ScopeEntry])
 
 
@@ -199,8 +201,74 @@ class App:
             return found if what == "check-scope" else i.author_view()
 
 
+class Desk:
+    """All papers that are open in this program. The code in a link says which one it belongs to."""
+    GET, POST = ("papers",), ("choose", "forget", "read", "go-on", "open")
+
+    def __init__(self, app: App, adding: Optional[Adding] = None, model: Optional[Callable[[Path], Model]] = None):
+        """`model` makes the model for the interviews about papers that are opened from the page. Without `adding` there is one paper only."""
+        self.apps, self.adding, self.model, self.lock, self.held = [app], adding, model, Lock(), []
+
+    def find(self, role: str, code: str) -> Optional[App]:
+        return next((a for a in list(self.apps) if a.role(role, code)), None)
+
+    def get(self, app: App) -> dict:
+        reader, asks = self.adding.model(self.adding.papers / "none"), self.model(self.adding.runs / "none")      # only to name them
+        return {"adding": self.adding.view(), "largest": MAX_PDF, "papers": [p | {"here": self._is(app, p["name"])} for p in self.adding.known()],
+                "reader": reader.kind.label, "asks": asks.kind.label, "read_stop": reader.stop, "stop": asks.stop}
+
+    def _is(self, app: App, name: str) -> bool:
+        return app.paper.resolve() == (self.adding.papers / name).resolve()
+
+    def post(self, what: str, body: dict) -> dict:
+        name, add = str(body.get("name", "")), self.adding
+        if what == "choose":
+            add.choose(body["pdf"], name)
+        elif what == "go-on":
+            add.go_on(name)
+        elif what == "forget":
+            add.forget()
+        elif what == "read":
+            if body.get("agree") is not True:
+                raise Unexpected("agree")
+            runs = self.adding.runs / add.read(body.get("anyway") is True).name
+            runs.mkdir(parents=True, exist_ok=True)
+            (runs / "agreed.txt").write_text(service(self.model(runs)), encoding="utf-8")       # the page named both services
+        else:
+            return self._open(name, body.get("agree") is True)
+        return {}
+
+    def _open(self, name: str, yes: bool) -> dict:
+        with self.lock:
+            if not any(p["name"] == name and p["ready"] for p in self.adding.known()):
+                raise Refused("There is no such paper.")
+            app = next((a for a in self.apps if self._is(a, name)), None)
+            if not app:
+                runs = self.adding.runs / name
+                model = self.model(runs)
+                said = runs / "agreed.txt"
+                if not yes and not (said.exists() and said.read_text(encoding="utf-8") == service(model)):
+                    return {"ask": f"The text of this paper and the answers will be sent to {service(model)}. They are asked not to keep the text and not to train on it. This may cost up to ${model.stop:.2f}."}
+                held = only_one(runs)
+                if not held:
+                    raise Refused("This paper is already open in another PaperViva window. Use that window, or stop it first.")
+                try:
+                    app = App(self.adding.papers / name, runs, model)
+                except ValueError as e:
+                    held.close()
+                    raise Refused(str(e)) from None
+                except BaseException:
+                    held.close()
+                    raise
+                said.write_text(service(model), encoding="utf-8")
+                self.held.append(held)
+                self.apps.append(app)
+                app.prepare()
+            return {role: f"/{role}/{app.codes[role]}/" for role in PAGES}
+
+
 class Handler(BaseHTTPRequestHandler):
-    app: App
+    desk: Desk
     server_version, sys_version = "PaperViva", ""
 
     def do_GET(self):
@@ -231,14 +299,18 @@ class Handler(BaseHTTPRequestHandler):
             parts = self.path.split("?")[0].strip("/").split("/")
             if parts[0] == "static" and len(parts) == 2 and not posting:
                 return self._file(parts[1])
-            if len(parts) < 2 or not self.app.role(parts[0], parts[1]):
+            app = self.desk.find(parts[0], parts[1]) if len(parts) >= 2 else None
+            if not app:
                 return self._send(404, "Please open the full link that was printed when PaperViva started.", "text/plain")
             role, rest = parts[0], parts[2:]
             if not rest and not posting:
                 return self._file(PAGES[role])
             if len(rest) != 2 or rest[0] != "api":
                 return self._send(404, "Not found.", "text/plain")
-            found = self.app.post(role, rest[1], self._body()) if posting else self.app.get(role, rest[1])
+            if role == "organiser" and self.desk.adding and rest[1] in (Desk.POST if posting else Desk.GET):
+                found = self.desk.post(rest[1], self._pdf() if rest[1] == "choose" else self._body()) if posting else self.desk.get(app)
+            else:
+                found = app.post(role, rest[1], self._body()) if posting else app.get(role, rest[1])
             if isinstance(found, str):
                 return self._send(200, found, "text/markdown")
             self._send(200, json.dumps(found, ensure_ascii=False), "application/json")
@@ -263,6 +335,16 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             raise Unexpected("body")
         return body
+
+    def _pdf(self) -> dict:
+        size = self.headers.get("Content-Length") or "0"
+        if self.headers.get("Content-Type") != "application/pdf" or not size.isascii() or not size.isdigit():     # a form on another website cannot send this kind
+            raise Unexpected("pdf")
+        if int(size) > MAX_PDF:
+            raise Refused(f"This file is too large. The limit is {MAX_PDF // 1_000_000} MB.")
+        sent = self.rfile.read(int(size))
+        self.unread = False
+        return {"pdf": sent, "name": unquote(self.headers.get("X-File-Name") or "")}
 
     def _file(self, name: str):
         file = ROOT / "web" / name
@@ -290,8 +372,8 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"                 # on Windows this would let two programs share one port
 
 
-def serve(app: App, port: int) -> ThreadingHTTPServer:
-    return Server(("127.0.0.1", port), type("Bound", (Handler,), {"app": app}))
+def serve(app: App | Desk, port: int) -> ThreadingHTTPServer:
+    return Server(("127.0.0.1", port), type("Bound", (Handler,), {"desk": app if isinstance(app, Desk) else Desk(app)}))
 
 
 def only_one(runs: Path):
@@ -315,9 +397,13 @@ def only_one(runs: Path):
     return held
 
 
+def service(model: Model) -> str:
+    return f"{model.kind.label}, reached through OpenRouter ({model.kind.id})"
+
+
 def agreed(file: Path, model: Model, stop: float, yes: bool) -> bool:
     """Asked once for each paper and service (section 15)."""
-    who = f"{model.kind.label}, reached through OpenRouter ({model.kind.id})"
+    who = service(model)
     print(f"The manuscript and the answers are sent to: {who}. They are asked not to keep the text and not to train on it. This may cost up to ${stop:.2f} for this paper.", flush=True)
     if not yes and not (file.exists() and file.read_text(encoding="utf-8") == who):
         try:
@@ -334,7 +420,9 @@ def main():
     a.add_argument("--paper", type=Path, default=ROOT.parent / "examples" / "workflow", help="a folder made by paperviva.reader")
     a.add_argument("--model", choices=[*MODELS, "none"], help=f"the AI model. Default: {DEFAULT}, or none for the invented example")
     a.add_argument("--stop", type=float, default=1.0, help="stop using the AI service after this many dollars for one paper")
+    a.add_argument("--read-stop", type=float, default=0.5, help="the same for reading a PDF that is added on the page")
     a.add_argument("--runs", type=Path, help="where the interview is saved. Default: a folder for each paper in runs/")
+    a.add_argument("--papers", type=Path, default=ROOT.parent / "papers", help="where papers that are added on the page are kept. Default: papers/")
     a.add_argument("--port", type=int, default=8765)
     a.add_argument("--yes", action="store_true", help="send the manuscript to the AI service without asking")
     o = a.parse_args()
@@ -356,8 +444,10 @@ def main():
         app = App(o.paper, o.runs, model)
     except ValueError as e:
         sys.exit(str(e))
+    asks = name if model else DEFAULT
+    adding = Adding(o.papers, ROOT.parent / "runs", lambda folder: Model(READS_PAPERS, folder / "ai-calls.jsonl", o.read_stop))
     try:
-        server = serve(app, o.port)
+        server = serve(Desk(app, adding, lambda runs: Model(asks, runs / "ai-calls.jsonl", o.stop)), o.port)
     except OSError:
         sys.exit(f"Port {o.port} is already in use. Choose another one, for example: --port {o.port + 1}")
     for role in ("organiser", "author"):

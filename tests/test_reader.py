@@ -65,6 +65,17 @@ def test_files_that_cannot_be_read(tmp_path):
         read_pdf(make_pdf(tmp_path / "scan.pdf", [[]]))
 
 
+def test_printed_line_numbers_are_left_out():
+    count = lambda a, b: "\n".join(map(str, range(a, b)))
+    first = f"{count(1, 59)}\nA paper about tasks\n{count(59, 117)}\nWe gave both teams the same 100 tasks and compared them.\n1"
+    between = "\n".join(f"{n}\nThis is sentence number {n} of the paper." for n in range(117, 140))      # some programs print the number before its line
+    last = f"{count(140, 145)}\nIt ends here.\n3"
+    d = tidy([first, between, last])
+    assert d.pages[0].startswith("A paper about tasks") and "58" not in d.text and "116" not in d.text
+    assert "same 100 tasks" in d.text and "sentence number 117 of the paper. This is sentence number 118" in d.text and "141" not in d.text
+    assert "\n\n".join(tidy([f"Runs that were right\n{count(3, 9)}\nThat is all we found."]).pages).count("5") == 1      # a short column of figures stays
+
+
 def test_a_locked_pdf(tmp_path, monkeypatch):
     import paperviva.document as document
 

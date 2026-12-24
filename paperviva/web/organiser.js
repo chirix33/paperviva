@@ -3,6 +3,7 @@ import { h, show, get, post, failed } from "./common.js";
 import { graph } from "./graph.js";
 import { chart } from "./chart.js";
 import { report } from "./report.js";
+import { papers } from "./papers.js";
 
 /** The paper's text, with every quoted passage marked. */
 function marked(text, statements) {
@@ -41,7 +42,7 @@ async function paper() {
       h("tbody", {}, p.statements.map(x => h("tr", {}, h("td", {}, x.type), h("td", {}, x.text), h("td", "small", x.quotes.map(q => h("div", {}, `“${q.quote}” (page ${q.page})`))))))));
 }
 
-const PAGES = { paper: ["Paper", paper], graph: ["Graph", graph], chart: ["Chart", chart], report: ["Report", report] };
+const PAGES = { paper: ["Paper", paper], graph: ["Graph", graph], chart: ["Chart", chart], report: ["Report", report], papers: ["All papers", papers] };
 
 let latest = 0;
 async function open() {

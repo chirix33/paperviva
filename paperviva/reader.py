@@ -197,12 +197,13 @@ Reply with one entry for every name: {"names": [{"id": "...", "neutral": true, "
 class _Steps:
     """Asks for one step and saves the reply under a fingerprint of the task, which holds the paper and every earlier result."""
 
-    def __init__(self, model: Model, folder: Path, log: Callable):
-        self.model, self.folder, self.log, self.reused, self.room = model, folder, log, 0, ROOM.get(model.name, 48000)
+    def __init__(self, model: Model, folder: Path, log: Callable, begin: Callable):
+        self.model, self.folder, self.log, self.begin, self.reused, self.room = model, folder, log, begin, 0, ROOM.get(model.name, 48000)
 
     def ask(self, name: str, task: str, must: Callable, should: Callable = lambda r: [], empty: Optional[dict] = None, effort: str = "medium") -> dict:
         """`must` finds what makes a reply useless, `should` what is worth one repair but can also be dropped by code. `empty` is for a step
         that the reader can do without (spec 14). No connection still stops the run: nothing is lost by waiting."""
+        self.begin(name)
         file, effort = self.folder / "steps" / f"{name}.json", "low" if self.model.name in ROOM and effort == "medium" else effort
         mark = hashlib.sha256(f"{self.model.kind.id}\n{effort}\n{task}".encode()).hexdigest()
         if file.exists() and (saved := json.loads(file.read_text(encoding="utf-8")))["task"] == mark:
@@ -278,11 +279,12 @@ def _list(x) -> list:
     return x if isinstance(x, list) else [x] if x else []
 
 
-def read_paper(document: Document, model: Model, folder, log: Callable = print, unsure: Callable[[str], bool] = lambda reason: False) -> Graph:
-    """Reads one paper and fills the folder. `unsure` is asked when the model cannot tell whether we support this kind of paper."""
+def read_paper(document: Document, model: Model, folder, log: Callable = print, unsure: Callable[[str], bool] = lambda reason: False,
+               begin: Callable[[str], None] = lambda step: None) -> Graph:
+    """Reads one paper and fills the folder. `unsure` is asked when the model cannot tell whether we support this kind of paper. `begin` hears of every step as it starts."""
     began, folder, doc = monotonic(), Path(folder), document
     _protect(folder)
-    steps, paper = _Steps(model, folder, log), data("paper", doc.for_model())
+    steps, paper = _Steps(model, folder, log, begin), data("paper", doc.for_model())
     log(f"Reading {len(doc.pages)} pages, {doc.words} words of main text, with {model.kind.id} on {model.kind.host}.")
 
     words, headings = doc.text[:doc.main_end].split(), " | ".join(h for _, h in doc.headings)[:3000]
