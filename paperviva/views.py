@@ -15,7 +15,7 @@ KINDS = {
     "not_in_scope": "not_covered", "not_established": "system",
 }
 KIND_WORDS = {
-    "shown": "Demonstrated, or reasoning given that we could not confirm from the manuscript", "partly": "Partly demonstrated, or reasoning partly given",
+    "shown": "Demonstrated, or reasoning given", "partly": "Partly demonstrated, or reasoning partly given",
     "differs": "Answer differs from the manuscript, or the author disputed the question",
     "not_shown": "Not shown in this interview", "not_covered": "Not covered (declined, not asked or not in scope)",
     "system": "Not established by the system",
@@ -51,9 +51,9 @@ def paper_view(graph: Graph, text: str) -> dict:
         {k: s[k] for k in ("id", "type", "text", "quotes")} for s in _statements(graph).values()]}
 
 
-def chart_view(graph: Graph, record: Optional[Record]) -> dict:
+def chart_view(graph: Graph, record: Optional[Record], check=None) -> dict:
     """One bubble for each topic. Size is the tier; the ring shows the outcomes once the interview is over (7.5)."""
-    report = build_report(graph, record.author, record) if record and facts(record).closed else None
+    report = build_report(graph, record.author, record, check) if record and facts(record).closed else None
     statements, found = _statements(graph), report.outcomes if report else []
     said = {b.id: b.heading()[:-1] for t in report.showed for b in t.results} if report else {}     # the report's own words
     tiers = {r.topic: r.tier for r in rank_topics(graph)}
@@ -80,8 +80,9 @@ def report_view(r: Report) -> dict:
         {"name": t.name, "results": [{
             "id": b.id, "lines": lines(b.lines), "title": b.heading()}
             for b in t.results]} for t in r.showed]})
-    for key, found in (("not_covered", r.not_covered), ("not_established", r.not_established), ("about_manuscript", r.about_manuscript)):
-        if found:
-            page["sections"].append({"title": say(key), "intro": say("intro") if key == "not_covered" else "", "lines": lines(found), "topics": []})
+    for key, found in (("not_covered", r.not_covered), ("not_established", r.not_established), ("compared", r.compared), ("about_manuscript", r.about_manuscript)):
+        intro = say("intro") if key == "not_covered" else say(r.compared_note) if key == "compared" and r.compared_note else ""
+        if found or key == "compared" and intro:
+            page["sections"].append({"title": say(key), "intro": intro, "lines": lines(found), "topics": []})
     page["end"] = " ".join([say("count_one" if r.turns == 1 else "count", total=r.turns, counted=r.counted, limit=r.shown_limit), *(say(k) for k in r.end)])
     return page

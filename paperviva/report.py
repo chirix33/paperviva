@@ -13,7 +13,7 @@ from typing import Literal, Optional, Union
 from pydantic import Field
 
 from .interview import current_limit
-from .model import Checklist, Graph, Item, QType, Reading, Record, Role, ScopeEntry, Strict, TopicRank
+from .model import Checklist, Graph, Item, PaperCheck, Point, QType, Reading, Record, Role, ScopeEntry, Strict, TopicRank
 from .transcript import MET, Facts, Turn, facts, in_scope
 
 # ---------- every fixed word of the report; review these against rule R3 ----------
@@ -23,12 +23,20 @@ TITLES = {                                   # after "Explain: " and so on, unde
     "reasoning_given": "reasoning given (we could not confirm it from the manuscript)",
     "partly_demonstrated": "partly demonstrated",
     "partly_unchecked": "reasoning partly given (we could not confirm it from the manuscript)",
+    # after the full-paper check (12.4)
+    "reasoning_not_found": "reasoning given (we did not find any passage in the paper that conveys this answer)",
+    "partly_not_found": "reasoning partly given (we did not find any passage in the paper that conveys this answer)",
+    "reasoning_compared": 'reasoning given (see "Compared with the full paper")',
+    "partly_compared": 'reasoning partly given (see "Compared with the full paper")',
     "differs": "answer differs from the manuscript",
     "disputed": "the author disputed the question",
     "not_shown": "not shown in this interview",
-    "also_mentioned": "also mentioned",
+    "not_asked_touched": "not asked, but touched on in another answer",
+    "not_answered_touched": "asked, but not answered; touched on in another answer",
+    "also_mentioned": "touched on in an answer",         # asked, but this is not what the question itself brought out
     "disputed_first": "the author disputed the question at first",
 }
+TOUCHED = {"not_asked": "not_asked_touched", "not_answered": "not_answered_touched"}       # outcome, title
 AFTER_FOLLOW_UP = ", after a follow-up"
 ONE_DIFFERS = ", with an answer that differs from the manuscript"   # so that nobody stops reading at "demonstrated"
 
@@ -45,6 +53,7 @@ TEXT = {
     "showed": "What the interview showed",
     "not_covered": "Not covered",
     "not_established": "What the system could not establish",
+    "compared": "Compared with the full paper",
     "about_manuscript": "About the manuscript",
     # what the author said
     "answered": 'Asked: "{question}" Answered: {answers} ({turns}).',
@@ -101,6 +110,17 @@ TEXT = {
     "reason_not_found": "We did not find a stated reason for {phrase}.",
     "reason_not_found_text": "We did not find a stated reason for this choice: {phrase}",
     "inconsistency": "The manuscript seems to disagree with itself: {phrase}",
+    # the full-paper check: about the paper, never about the author
+    "compared_intro": "This is about the paper, not about the author. For each point in the answers, we looked through all of the paper's text for a passage with the same meaning, not the same words. This shows what the paper says, not whether a point is true. Figures were not read, so what we did not find may be in a figure.",
+    "compared_waiting": "We are still comparing the answers with the full text of the paper. Please open this page again in a minute.",
+    "compared_failed": "We could not compare the answers with the full text of the paper, because the service could not be used. We try again when PaperViva is started the next time.",
+    "compared_nothing": "The answers held no points that we could look for in the paper.",
+    "paper_not_found": "The author said: {answers} ({turns}). We did not find any passage in the paper that conveys this answer.",
+    "paper_none_found": "The author said: {answers} ({turns}). We did not find any passage in the paper that conveys any of these points.",
+    "paper_different": "The author said: {answers} ({turns}). The paper says something different ({page}): {manuscript_quote}. This report does not say which is right.",
+    "paper_part": "The author said: {answers} ({turns}). The paper says part of this ({page}): {manuscript_quote}.",
+    "paper_unclear": "We could not tell whether the paper says this: {answers} ({turns}).",
+    "paper_same": "The author said: {answers} ({turns}). The paper says this too ({page}): {manuscript_quote}.",
     # last lines
     "count": "{total} turns, {counted} of them counted toward the limit of {limit} questions.",
     "count_one": "1 turn, {counted} counted toward the limit of {limit} questions.",
@@ -192,6 +212,8 @@ class Report(Strict):
     showed: list[TopicResult] = []
     not_covered: list[Line] = []
     not_established: list[Line] = []
+    compared_note: str = ""                  # key in TEXT; empty if no full-paper check belongs to this report
+    compared: list[Line] = []
     about_manuscript: list[Line] = []
     turns: int = 0
     counted: int = 0
@@ -422,7 +444,8 @@ def _outcome(v: _Interview, topic: str, type: QType) -> Outcome:
 
 # ---------- sentences ----------
 
-def build_report(graph: Graph, author: str, record: Optional[Record] = None) -> Report:
+def build_report(graph: Graph, author: str, record: Optional[Record] = None, check: Union[PaperCheck, Literal["waiting", "failed"], None] = None) -> Report:
+    """`check`: the full-paper check, or why there is none yet. Without it, the report only says what the interview itself could confirm."""
     if record and (record.author != author or record.manuscript != graph.title):
         raise ValueError("this record belongs to another author or another manuscript")
     rep = Report(author=author, manuscript=graph.title, graph_reviewed=graph.reviewed_by_person, awaiting=True)
@@ -436,10 +459,11 @@ def build_report(graph: Graph, author: str, record: Optional[Record] = None) -> 
     if not v.answered:
         return rep
     rep.awaiting = False
+    points = _points(v, check) if isinstance(check, PaperCheck) else []
     rep.outcomes = outcomes(record)
     for t in v.topics:
         mine = [o for o in rep.outcomes if o.topic == t]
-        if blocks := [b for o in mine if (b := _block(v, graph, o))]:
+        if blocks := [b for o in mine if (b := _block(v, graph, o, points))]:
             rep.showed.append(TopicResult(topic=t, name=names[t], results=blocks))
         rep.not_covered += _not_covered(v, names[t], t, mine)
         rep.not_established += _not_established(v, names[t], t, mine)
@@ -452,7 +476,9 @@ def build_report(graph: Graph, author: str, record: Optional[Record] = None) -> 
     rep.not_established.sort(key=lambda x: x.turns[:1] or [10**6])       # in turn order, then lines with no turn
     if v.stopped and not (v.f.closed and v.f.closed.reason == "nothing_left"):
         rep.not_established.append(Line(id="extend", say="extend"))
-    rep.about_manuscript = _about_manuscript(graph, discussed)
+    if check:
+        rep.compared, rep.compared_note = _compared(points), f"compared_{check}" if isinstance(check, str) else "compared_intro" if points else "compared_nothing"
+    rep.about_manuscript = _about_manuscript(graph, discussed, _reasons_in_paper(v, points))
     rep.turns, rep.counted, rep.shown_limit = len(v.f.turns), v.f.used, current_limit(record)
     rep.end = [f"end_{v.end}"] + (["optional"] if any(t.asked.topic is None and t.reply for t in v.f.turns) else [])
     return rep
@@ -472,18 +498,18 @@ def _quotes(readings: list[Reading]) -> list[str]:
     return [quote for flat, quote in found.items() if not any(flat != other and flat in other for other in found)]
 
 
-def _block(v: _Interview, graph: Graph, o: Outcome) -> Optional[TypeResult]:
+def _block(v: _Interview, graph: Graph, o: Outcome, points: list[Point] = ()) -> Optional[TypeResult]:
     """What the author said about one type. None if there is nothing to put under this heading."""
     if o.outcome in SHOWN:
         title = "partly_unchecked" if "nothing_checked" in o.notes else o.outcome
     elif "also_mentioned" in o.notes:
-        title = "also_mentioned"
+        title = TOUCHED.get(o.outcome, "also_mentioned")
     elif o.outcome == "not_in_scope":
         return None
     elif "disputed" in o.notes:
         title = "disputed_first"
     elif "differs" in o.notes:
-        title = "also_mentioned"
+        title = TOUCHED.get(o.outcome, "also_mentioned")
     else:
         return None
     _, items = v.judged_by(o.topic, o.type)
@@ -520,7 +546,12 @@ def _block(v: _Interview, graph: Graph, o: Outcome) -> Optional[TypeResult]:
             earlier.append(n)
     met = {i: v.f.items[i].reading for i in o.checked}
     lines += [_line(o, say, **values) for say, values in _agreement(graph, item, met)]
-    if (o.outcome == "reasoning_given" or title == "partly_unchecked") and "differs" not in o.notes:
+    beside = [_beside(v, points, i) for i in o.unchecked]
+    if o.unchecked and all(beside):          # every part we could not confirm was looked for in the full paper, and is listed there
+        if title in ("reasoning_given", "partly_unchecked"):
+            nowhere = all(p.result == "not_found" for ps in beside for p in ps)
+            title = ("reasoning_" if title == "reasoning_given" else "partly_") + ("not_found" if nowhere else "compared")
+    elif (o.outcome == "reasoning_given" or title == "partly_unchecked") and "differs" not in o.notes:
         focus = graph.node(o.focus)
         none = o.type == "justify" and focus.reason is not None and not focus.reason.stated
         lines.append(_line(o, "no_reason" if none else "no_comparison"))
@@ -648,12 +679,53 @@ def _unreadable(v: _Interview, t: Turn) -> Line:
     return Line(id=f"unreadable.t{n}", say="unreadable_again" if again else "unreadable", turns=[n], values={"question": t.asked.text})
 
 
-def _about_manuscript(graph: Graph, discussed: list[tuple[str, str]]) -> list[Line]:
+# ---------- the full-paper check (12.4) ----------
+
+ORDER = ("not_found", "different", "part", "unclear", "same")        # what the paper does not say comes first
+
+
+def _points(v: _Interview, check: PaperCheck) -> list[Point]:
+    """Without topics that the author took out of their scope, and only words that are really in that answer (R8)."""
+    turns = {t.asked.turn: t for t in v.f.turns if t.reply and t.asked.topic in v.f.scope}
+    return [p for p in check.points if p.turn in turns and _flat(p.quote) in _flat(turns[p.turn].reply.text)]
+
+
+def _beside(v: _Interview, points: list[Point], item: str) -> list[Point]:
+    """The points that share words with the answer that met this item."""
+    s = v.f.items[item]
+    answer = _flat(next(t.reply.text for t in v.f.turns if t.asked.turn == s.turn))
+    span = lambda q: (answer.find(_flat(q)), answer.find(_flat(q)) + len(_flat(q)))
+    a, b = span(s.reading.quote)
+    return [p for p in points if p.turn == s.turn for x, y in [span(p.quote)] if x < b and a < y]
+
+
+def _compared(points: list[Point]) -> list[Line]:
+    """One line for each turn and result. With the paper's words, one line for each point, so that a reader can check it."""
+    lines = []
+    for result in ORDER:
+        mine, groups = [p for p in points if p.result == result], {}
+        for n, p in enumerate(mine):
+            page = f"page {p.paper.page}" if p.paper and p.paper.page else "page not known"
+            groups.setdefault((p.turn, page if p.paper else "", n if p.paper else 0), []).append(p)
+        for n, ((turn, page, _), ps) in enumerate(groups.items(), 1):
+            values = {"answers": list(dict.fromkeys(p.quote for p in ps))} | ({"page": page} if page else {}) \
+                | ({"manuscript_quote": [ps[0].paper.quote]} if ps[0].paper else {})
+            lines.append(Line(id=f"paper.{result}.t{turn}.{n}", say="paper_none_found" if result == "not_found" and len(values["answers"]) > 1 else f"paper_{result}", turns=[turn], values=values))
+    return lines
+
+
+def _reasons_in_paper(v: _Interview, points: list[Point]) -> set[str]:
+    """Statements whose reason the graph lacks, but the full paper gives after all. "We did not find a stated reason" would be false."""
+    return {c.focus for c in v.checklists for i in c.items if i.type == "justify" and "reason" in i.label and v.f.items[i.id].met
+            and any(p.result == "same" for p in _beside(v, points, i.id))}
+
+
+def _about_manuscript(graph: Graph, discussed: list[tuple[str, str]], reasons: set[str] = frozenset()) -> list[Line]:
     """T7. Never worded as a fault of the author."""
     lines = []
     for topic, focus in discussed:
         node = graph.node(focus)
-        if node.reason and not node.reason.stated:
+        if node.reason and not node.reason.stated and focus not in reasons:
             say, phrase = ("reason_not_found", node.phrase_ing) if node.phrase_ing else ("reason_not_found_text", node.text)
             lines.append(Line(id=f"manuscript.{topic}.{focus}", say=say, values={"phrase": phrase}))
     opened = {n for topic, _ in discussed for n in graph.topic(topic).nodes}
@@ -703,9 +775,10 @@ def to_markdown(report: Report) -> str:
         out.append("\n".join(
             f"- **{b.heading()}**"
             + "".join("\n  - " + _fill(x, _safe) for x in b.lines) for b in t.results))
-    for key, lines in (("not_covered", r.not_covered), ("not_established", r.not_established), ("about_manuscript", r.about_manuscript)):
-        if lines:
-            out += ["## " + say(key), *([say("intro")] if key == "not_covered" else []), bullets(lines)]
+    for key, lines in (("not_covered", r.not_covered), ("not_established", r.not_established), ("compared", r.compared), ("about_manuscript", r.about_manuscript)):
+        intro = say("intro") if key == "not_covered" else say(r.compared_note) if key == "compared" and r.compared_note else ""
+        if lines or key == "compared" and intro:
+            out += ["## " + say(key), *filter(None, [intro, bullets(lines)])]
     count = say("count_one" if r.turns == 1 else "count", total=r.turns, counted=r.counted, limit=r.shown_limit)
     out += ["---", " ".join([count, *(say(k) for k in r.end)])]
     return "\n\n".join(out) + "\n"

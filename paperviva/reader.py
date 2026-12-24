@@ -327,6 +327,7 @@ def read_paper(document: Document, model: Model, folder, log: Callable = print, 
     if not any(n.type == "Claim" for n in graph.nodes) or not (ranking := rank_topics(graph)):
         raise NotSuitable("The manuscript could not be read well enough: no claim with a usable topic was left after the checks. See held.json for what was dropped.")
     _save(folder / "manuscript.txt", doc.text)            # only now, together with its graph: a run that stops half way must not mix two papers
+    _save(folder / "pages.json", doc.starts)              # where each page begins in that text
     _save(folder / "graph.json", graph.model_dump_json(indent=1))
     _save(folder / "check-this.md", _for_the_organiser(graph, draft))
     count = {b: sum(a.basis == b for n in graph.nodes for a in n.alternatives) for b in ("calculated", "reported", "reasoned")}

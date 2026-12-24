@@ -18,7 +18,7 @@ import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Lock, Thread
 from typing import Optional
 
 from pydantic import TypeAdapter
@@ -26,6 +26,7 @@ from pydantic import TypeAdapter
 from .interviewer import Interviewer
 from .llm import DEFAULT, MODELS, Model, Unavailable
 from .model import Graph, ScopeEntry
+from .papercheck import PaperReader, load, mark
 from .report import build_report, to_markdown
 from .scripted import Scripted
 from .session import Interview, Refused
@@ -50,6 +51,7 @@ class App:
         """Without a model: only the invented example, with its fixed answers."""
         self.paper, self.runs, self.model = paper, runs, model
         self.codes = self._codes(runs / "codes.json")
+        self.checks, self.checking = {}, Lock()           # full-paper checks that are running or failed since the start
         self._open()
 
     def _open(self):
@@ -65,6 +67,7 @@ class App:
             kept.mkdir(parents=True, exist_ok=True)
             for x in files:
                 (kept / x).write_bytes((source / x).read_bytes())
+        self.pages = self._pages(source) or self._pages(self.paper)
         model = self.model
         self.helper = Interviewer(self.graph, self.text, model, self.runs / f"questions-{model.name}.json") if model else Scripted.load(self.paper)
         self.interview = Interview(self.runs, self.graph, self.helper)
@@ -74,6 +77,47 @@ class App:
             reader.write_text(name, encoding="utf-8")
         elif before != name and not self.interview.finished:       # one interview, one model
             raise ValueError(f"This interview was started with the model {before!r}. Start PaperViva with that one until it is finished.")
+
+    def _pages(self, folder: Path) -> Optional[list[int]]:
+        """Where each page begins. Older papers do not have it, and then the report says "page not known"."""
+        try:
+            same = (folder / "manuscript.txt").read_text(encoding="utf-8") == self.text
+            starts = json.loads((folder / "pages.json").read_text(encoding="utf-8"))
+            return starts if same and starts == sorted(starts) and all(isinstance(x, int) for x in starts) else None
+        except (OSError, ValueError, TypeError):
+            return None
+
+    # ---------- the full-paper check ----------
+
+    def paper_check(self):
+        """The saved check, "waiting" or "failed", or None. It is made once, after the interview, beside the record and never in it."""
+        record = self.interview.record
+        if not self.interview.finished:
+            return None
+        key = mark(self.text, record)
+        file = self.runs / f"paper-check-{key[:10]}.json"     # a new interview never overwrites an old one's
+        if found := load(file, self.text, record):
+            return found
+        if not self.model:
+            return None
+        with self.checking:
+            if found := load(file, self.text, record):    # it may have been finished a moment ago
+                return found
+            if key not in self.checks:
+                self.checks[key] = "waiting"
+                Thread(target=self._compare, args=(key, record, file, self.text, self.pages), daemon=True).start()
+            return self.checks[key]
+
+    def _compare(self, key: str, record, file: Path, text: str, pages):
+        try:
+            done = PaperReader(text, self.model, pages).check(record)
+            draft = file.with_suffix(".tmp")
+            draft.write_text(done.model_dump_json(indent=1), encoding="utf-8")
+            os.replace(draft, file)
+            self.checks.pop(key, None)
+        except Exception as e:                            # the report must open whatever happens here
+            print(f"The answers could not be compared with the full paper: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            self.checks[key] = "failed"
 
     def prepare(self):
         """Write the first questions for the graph page while the pages can already be used."""
@@ -100,7 +144,7 @@ class App:
         i = self.interview
         if i.record and not i.finished:
             raise Refused("The interview is still open. The report appears when it has ended.")
-        return build_report(self.graph, i.record.author if i.record else "author not named yet", i.record)
+        return build_report(self.graph, i.record.author if i.record else "author not named yet", i.record, self.paper_check())
 
     def get(self, role: str, what: str):
         i = self.interview
@@ -114,7 +158,7 @@ class App:
         if what == "report.md":
             return to_markdown(self._report())
         if what == "chart":
-            return chart_view(self.graph, i.record)
+            return chart_view(self.graph, i.record, self.paper_check())
         if role == "organiser":
             if what == "graph":
                 return graph_view(self.graph, self.helper)
@@ -151,6 +195,7 @@ class App:
             if number != i.number:
                 raise Refused("This page belongs to an earlier interview. Here is the current one.")
             found = getattr(i, what.replace("-", "_"))(*sent)
+            self.paper_check()                            # starts it as soon as the interview is over
             return found if what == "check-scope" else i.author_view()
 
 

@@ -1,4 +1,4 @@
-"""After the interview: is what the author said written anywhere in the paper? (design spec 11.8)
+"""After the interview: is what the author said written anywhere in the paper? (design spec 12.4)
 
 The interview compares an answer with a few statements of the graph, so it can only say "we could not confirm it". This
 reads the whole text for every point. A paper that is long is read in parts, one after the other, and nothing is skipped:
@@ -7,6 +7,7 @@ reads the whole text for every point. A paper that is long is read in parts, one
     split    an answer into single points, each with the author's own words
     search   every part of the paper for the passages that come nearest. It proposes passages and decides nothing.
     compare  the point with those passages, in a call that must copy the paper's words. Code checks that they are there.
+    again    if it is not there: search once more, for single sentences, and compare with these
 
 Nothing here changes a reading, a move or an outcome.
 """
@@ -18,7 +19,7 @@ from bisect import bisect_right
 from pathlib import Path
 from typing import Optional
 
-from .interviewer import STRAIGHT, flat
+from .interviewer import STRAIGHT, flat, sentence
 from .llm import Model, NoUsableReply, data, together
 from .model import PaperCheck, PaperWords, Point, Record
 from .transcript import facts
@@ -65,10 +66,10 @@ class PaperReader:
 {data("question", question)}
 {data("answer", answer)}
 A point is something a reader could look for in the paper: a fact about how the work was done, a reason, a limit or doubt, another option, a cost, an expected result.
-- One entry for each point. Split a sentence that makes two separate points. Keep a point and its reason together if it means nothing alone.
+- One entry for each point. Split a sentence that makes two separate points. Keep together what belongs together: a fact and its reason, or a claim and its example.
 - "quote": the author's words for it, copied exactly from the answer as one unbroken passage.
 - "point": the same thing as one full sentence that can be understood without the question. Replace words like "it" or "that" by what they stand for. Add nothing the author did not say.
-- Leave out what only repeats the question, "I don't know", feelings, politeness, and remarks that say nothing definite about this study. The list may be empty.
+- Leave out what only repeats the question, "I don't know", feelings, politeness, and remarks that no reader would look for in the paper. The list may be empty.
 Reply with {{"points": [{{"quote": "...", "point": "..."}}, ...]}}."""
 
         def check(d):
@@ -95,13 +96,31 @@ Reply with {{"passages": [numbers]}}."""
             return [f"there is no passage {wrong}"] if wrong else []
         return self.model.ask("searching", task, check, most=1000)["passages"][:NEAREST]
 
-    def compare(self, question: str, answer: str, quote: str, point: str, numbers: list[int]) -> tuple[str, Optional[PaperWords]]:
+    def again(self, point: str, numbers: list[int]) -> list[tuple[int, str]]:
+        """A second look before we say that something is not there: single sentences this time, because one sentence is easily overlooked in a long passage."""
+        task = f"""Somebody says that this research paper does tell its readers the following, at least in part. Find the places they could mean.
+{data("passages of the paper", self._show(numbers))}
+{data("what they say it tells", point)}
+Copy up to 3 sentences that could be meant, exactly, each from one passage. The wording may be quite different, the point may stand in half a sentence, or it may follow directly from what a sentence says is done and for what purpose. If there is really nothing, give an empty list.
+Reply with {{"sentences": [{{"passage": number, "quote": "..."}}, ...]}}."""
+        tries = []
+
+        def words(x):
+            return x["passage"] in numbers and copied(x["quote"], self.passages[x["passage"]][0])
+
+        def check(d):
+            wrong = [f"these words are not in passage {x['passage']}, letter for letter: {x['quote']!r}" for x in d["sentences"] if not words(x)]
+            tries.append(wrong)
+            return wrong if len(tries) < 3 else []
+        return [(x["passage"], sentence(q, self.passages[x["passage"]][0]).strip()) for x in self.model.ask("second search", task, check, most=1500)["sentences"][:3] if (q := words(x))]
+
+    def compare(self, question: str, answer: str, quote: str, point: str, shown: list[tuple[int, str]]) -> tuple[str, Optional[PaperWords]]:
         task = f"""Does a research paper already say what its author said in an interview?
 {data("question", question)}
 {data("whole answer, for context", answer)}
 {data("the author's words", quote)}
 {data("the point they make", point)}
-{data("passages of the paper", self._show(numbers))}
+{data("passages of the paper", chr(10).join(f"[{n}] {x}" for n, x in shown))}
 Choose one "result":
 - "same": somebody who reads only these passages learns this point, in any wording.
 - "part": they learn a definite part of it, but something that matters in the point is not there: the reason, the limit, the cause, the comparison or the consequence.
@@ -112,7 +131,7 @@ For "same", "part" and "different", copy the paper's words that show it, exactly
 Reply with {{"why": "at most 25 words", "result": "...", "passage": number or null, "quote": "..." or null}}."""
 
         def words(d):
-            return d["passage"] in numbers and copied(d["quote"] or "", self.passages[d["passage"]][0])
+            return next((q for n, x in shown if n == d["passage"] and (q := copied(d["quote"] or "", x))), None)
 
         def check(d):
             if d["result"] not in ("same", "part", "different", "not_there"):
@@ -138,8 +157,10 @@ Reply with {{"why": "at most 20 words", "result": "contradicts" or "both_possibl
 
     def one(self, turn: int, question: str, answer: str, quote: str, point: str) -> Point:
         try:
-            near = [n for part in self.parts() for n in self.search(point, part)]
-            result, found = self.compare(question, answer, quote, point, sorted(set(near))) if near else ("not_there", None)
+            near = sorted({n for part in self.parts() for n in self.search(point, part)})
+            result, found = self.compare(question, answer, quote, point, [(n, self.passages[n][0]) for n in near]) if near else ("not_there", None)
+            if result == "not_there" and (near := [x for part in self.parts() for x in self.again(point, part)]):
+                result, found = self.compare(question, answer, quote, point, near)
             if result == "different" and not self._really_different(question, answer, quote, found):
                 result = "unclear"
         except NoUsableReply:                             # one part that was not read is enough: we may not say that it is not there

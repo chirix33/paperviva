@@ -11,7 +11,7 @@ from paperviva.interview import allowed_replies, append, current_limit, next_mov
 from paperviva.model import (Asked, Checklist, Closed, Graph, Inconsistency, Item, Match, Paused, Reading, Record, Replied, Resumed, ScopeChanged,
                              ScopeEntry)
 from paperviva.transcript import facts
-from paperviva.report import ROLE_WORDS, TEXT, TITLES, Report, build_report, outcomes, to_markdown
+from paperviva.report import ROLE_WORDS, TEXT, TITLES, TOUCHED, Report, build_report, outcomes, to_markdown
 from test_formats import EX, load_graph, load_record
 
 SHOWED, NOT_COVERED, SYSTEM, PAPER = ("## " + TEXT[k] for k in ("showed", "not_covered", "not_established", "about_manuscript"))
@@ -230,7 +230,7 @@ def test_note_follow_up_declined():
 
 def test_note_also_mentioned():
     text = page(interview(turn(1, "explain", V4="met_checked", V5="met_checked", V1=("met_checked", "some"))))
-    assert 'Critique: also mentioned.**\n  - Offered while answering another question: "some" (turn 1).' in section(text, SHOWED)
+    assert 'Critique: not asked, but touched on in another answer.**\n  - Offered while answering another question: "some" (turn 1).' in section(text, SHOWED)
     assert f"{W3}, Critique: not asked." in section(text, NOT_COVERED)
     assert "did not give" not in text
 
@@ -290,6 +290,12 @@ def refocused(types=("explain", "critique", "justify"), roles=("carried_out",), 
     return change("W1", roles, [rank], [checklist])
 
 
+def test_touched_on_but_the_question_itself_was_not_answered():
+    text = page(interview(turn(1, "explain", V4="met_checked", V5="met_checked", V1=("met_checked", "some")), turn(2, kind=None)))
+    assert 'Critique: asked, but not answered; touched on in another answer.**\n  - Offered while answering another question: "some" (turn 1).' in section(text, SHOWED)
+    assert f"{W3}, Critique: asked, but not answered (turn 2)." in section(text, NOT_COVERED)
+
+
 def test_t4_a_type_is_judged_by_the_checklist_in_use_when_it_was_last_asked():
     before = turn(1, "explain", topic="W1", X1="met_checked", X2="met_checked", J1="met_unchecked", J2="met_unchecked")
     r = interview(before, turn(2, topic="W1", kind="not_my_part"), refocused(), turn(3, topic="W1", N2="met_unchecked"), scope=("W1",))
@@ -297,7 +303,7 @@ def test_t4_a_type_is_judged_by_the_checklist_in_use_when_it_was_last_asked():
     assert (outcome(r, "critique", "W1").outcome, outcome(r, "critique", "W1").focus) == ("reasoning_given", "K1")
     assert (outcome(r, "justify", "W1").outcome, outcome(r, "justify", "W1").focus) == ("not_asked", "K1")
     text = page(r)
-    assert "Justify: also mentioned." in text                           # what was said before the change is not lost
+    assert "Justify: not asked, but touched on in another answer." in text                           # what was said before the change is not lost
     assert "The scope changed after this (turn 1), so it was about an earlier statement in the topic." in text
     assert TEXT["one_at_a_time"] in text
     assert "counting every assigned task" in section(text, PAPER) and "60-second limit" in section(text, PAPER)
@@ -309,7 +315,7 @@ def test_a_type_that_left_with_a_role():
     assert [outcome(r, t, "W1").outcome for t in ("explain", "critique", "justify")] == ["not_in_scope", "not_asked", "not_in_scope"]
     text = page(r)
     assert "How completion was counted, Explain: not in declared scope, after the author corrected their scope." in section(text, NOT_COVERED)
-    assert "Explain:" not in section(text, SHOWED) and "Justify: also mentioned." in section(text, SHOWED)
+    assert "Explain:" not in section(text, SHOWED) and "Justify: touched on in an answer." in section(text, SHOWED)
 
 
 NEGATIVE = {
@@ -648,7 +654,7 @@ def check_page(record, g=load_graph()):
             assert blocks[o.id].lines
             assert ("demonstrated" in TITLES[blocks[o.id].title]) == bool(o.checked and o.outcome in ("demonstrated", "partly_demonstrated"))
         else:
-            assert o.id not in blocks or blocks[o.id].title in ("also_mentioned", "disputed_first")
+            assert o.id not in blocks or blocks[o.id].title in (TOUCHED.get(o.outcome, "also_mentioned"), "disputed_first")
             where = r.not_established if o.outcome == "not_established" else r.not_covered
             whole = (f"{o.topic}.not_asked", f"{o.topic}.stopped")
             assert o.topic in left or any(x.id.startswith(o.id) or x.id in whole for x in where), o
