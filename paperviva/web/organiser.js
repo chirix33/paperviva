@@ -1,5 +1,5 @@
 // The organiser's pages. They show everything, so this link is not for authors.
-import { h, show, get, post, failed } from "./common.js";
+import { h, show, get, post, onPage, failed } from "./common.js";
 import { graph } from "./graph.js";
 import { chart } from "./chart.js";
 import { report } from "./report.js";
@@ -39,10 +39,28 @@ async function paper() {
     h("h2", {}, "Statements found"),
     h("table", {},
       h("thead", {}, h("tr", {}, ["Kind", "Statement", "In the paper"].map(x => h("th", { scope: "col" }, x)))),
-      h("tbody", {}, p.statements.map(x => h("tr", {}, h("td", {}, x.type), h("td", {}, x.text), h("td", "small", x.quotes.map(q => h("div", {}, `“${q.quote}” (page ${q.page})`))))))));
+      h("tbody", {}, p.statements.map(x => h("tr", {}, h("td", {}, x.type), h("td", {}, x.text), h("td", "small", x.quotes.map(q => h("div", {}, `“${q.quote}” (${onPage(q.page)})`))))))));
 }
 
-const PAGES = { paper: ["Paper", paper], graph: ["Graph", graph], chart: ["Chart", chart], report: ["Report", report], papers: ["All papers", papers] };
+const PAGES = { paper: ["Paper", paper], graph: ["Graph", graph], chart: ["Chart", chart], report: ["Report", report], papers: ["All papers", () => papers(news)] };
+
+/** Shows on every page how many new papers wait on alphaXiv. Only the number: a title may be private. */
+async function news() {
+  if (document.hidden) return;
+  try {
+    const n = (await get("papers")).alphaxiv?.new.length, link = document.querySelector('#nav a[href="#papers"]');
+    if (link) link.textContent = PAGES.papers[0] + (n ? ` (${n} new)` : "");
+  } catch { /* the page itself says when something is wrong */ }
+}
+async function lookThere() {
+  if (document.hidden) return;
+  await post("alphaxiv", { do: "look" }).catch(() => {});
+  document.dispatchEvent(new Event("looked"));               // the papers page then shows what comes
+  setTimeout(news, 5000);
+}
+/** The person came back to this page, perhaps from an upload. alphaXiv can need a moment to list it, so we look three times. */
+let looks = [];
+const wake = () => { looks.forEach(clearTimeout); looks = [0, 20, 60].map(s => setTimeout(lookThere, s * 1000)); };
 
 let latest = 0;
 async function open() {
@@ -52,6 +70,11 @@ async function open() {
   document.getElementById("page").className = at === "graph" || at === "chart" ? "wide" : "";
   const page = await PAGES[at][1]().catch(failed);
   if (mine === latest) show(page);
+  news();
 }
 addEventListener("hashchange", open);
+document.addEventListener("visibilitychange", wake);
+addEventListener("focus", wake);                             // from another window: the page was visible all the time
+setInterval(news, 30000);
 open();
+wake();

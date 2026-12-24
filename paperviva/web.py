@@ -6,7 +6,7 @@
 
 It prints two links. The organiser's link opens everything, and there a PDF can be added and other papers opened. Each paper has its own two links. The author's link opens the interview only, and the report
 and chart once it is over. The server answers on this computer only, and no page loads anything from the internet. With an AI model, this program
-sends the manuscript and the answers to the service named on the pages.
+sends the manuscript and the answers to the service named on the pages. After "Connect alphaXiv" it also looks at the person's library there.
 """
 from __future__ import annotations
 
@@ -20,13 +20,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
 from typing import Callable, Optional
-from urllib.parse import unquote
+from urllib.parse import parse_qsl, unquote
 
 from pydantic import TypeAdapter
 
 from .adding import Adding
+from .alphaxiv import AlphaXiv, Trouble
 from .interviewer import Interviewer
 from .llm import DEFAULT, MODELS, READS_PAPERS, Model, Unavailable
+from .locks import hold
 from .model import Graph, ScopeEntry
 from .papercheck import PaperReader, load, mark
 from .report import build_report, to_markdown
@@ -39,6 +41,7 @@ PAGES = {"author": "interview.html", "organiser": "organiser.html"}
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png"}
 MAX_BODY, MAX_PDF = 1_000_000, 50_000_000
+CALLBACK = "alphaxiv/callback"                            # where alphaXiv sends the person after the sign-in
 ENTRIES = TypeAdapter(list[ScopeEntry])
 
 
@@ -203,25 +206,36 @@ class App:
 
 class Desk:
     """All papers that are open in this program. The code in a link says which one it belongs to."""
-    GET, POST = ("papers",), ("choose", "forget", "read", "go-on", "open")
+    GET, POST = ("papers",), ("choose", "forget", "read", "go-on", "open", "alphaxiv")
+    port = 0
 
-    def __init__(self, app: App, adding: Optional[Adding] = None, model: Optional[Callable[[Path], Model]] = None):
+    def __init__(self, app: App, adding: Optional[Adding] = None, model: Optional[Callable[[Path], Model]] = None, alphaxiv: Optional[AlphaXiv] = None):
         """`model` makes the model for the interviews about papers that are opened from the page. Without `adding` there is one paper only."""
-        self.apps, self.adding, self.model, self.lock, self.held = [app], adding, model, Lock(), []
+        self.apps, self.adding, self.model, self.alphaxiv, self.lock, self.held = [app], adding, model, alphaxiv, Lock(), []
 
     def find(self, role: str, code: str) -> Optional[App]:
         return next((a for a in list(self.apps) if a.role(role, code)), None)
 
     def get(self, app: App) -> dict:
+        getting = self.alphaxiv.getting if self.alphaxiv else ""      # before we look at the question: it may arrive just now, and then the page has to ask again soon
+        found = self._get(app)
+        if getting and found["alphaxiv"]["connected"]:
+            found["alphaxiv"]["getting"] = getting
+        return found
+
+    def _get(self, app: App) -> dict:
         reader, asks = self.adding.model(self.adding.papers / "none"), self.model(self.adding.runs / "none")      # only to name them
         return {"adding": self.adding.view(), "largest": MAX_PDF, "papers": [p | {"here": self._is(app, p["name"])} for p in self.adding.known()],
-                "reader": reader.kind.label, "asks": asks.kind.label, "read_stop": reader.stop, "stop": asks.stop}
+                "reader": reader.kind.label, "asks": asks.kind.label, "read_stop": reader.stop, "stop": asks.stop,
+                "alphaxiv": self.alphaxiv.view(self.adding.from_alphaxiv()) if self.alphaxiv else None}
 
     def _is(self, app: App, name: str) -> bool:
         return app.paper.resolve() == (self.adding.papers / name).resolve()
 
-    def post(self, what: str, body: dict) -> dict:
+    def post(self, app: App, what: str, body: dict) -> dict:
         name, add = str(body.get("name", "")), self.adding
+        if self.alphaxiv and what != "alphaxiv":
+            self.alphaxiv.message = ""                    # the person went on with something else
         if what == "choose":
             add.choose(body["pdf"], name)
         elif what == "go-on":
@@ -231,11 +245,41 @@ class Desk:
         elif what == "read":
             if body.get("agree") is not True:
                 raise Unexpected("agree")
-            runs = self.adding.runs / add.read(body.get("anyway") is True).name
+            runs = self.adding.runs / add.read(str(body.get("ticket", "")), body.get("anyway") is True).name
             runs.mkdir(parents=True, exist_ok=True)
             (runs / "agreed.txt").write_text(service(self.model(runs)), encoding="utf-8")       # the page named both services
+        elif what == "alphaxiv":
+            try:
+                return self._alphaxiv(app, str(body.get("do", "")), body)
+            except Trouble as e:
+                raise Refused(str(e)) from None
         else:
             return self._open(name, body.get("agree") is True)
+        return {}
+
+    def _alphaxiv(self, app: App, do: str, body: dict) -> dict:
+        x, id = self.alphaxiv, str(body.get("id", ""))
+        if not x:
+            raise Unexpected("alphaxiv")
+        if do == "look":                                  # the page did this on its own, so what it says stays
+            x.look()
+            return {}
+        x.message = ""
+        if do == "look-now":
+            x.look(pressed=True)
+        elif do == "connect":
+            return {"go": x.connect(f"http://127.0.0.1:{self.port}/{CALLBACK}", f"/organiser/{app.codes['organiser']}/#papers")}
+        elif do == "disconnect":
+            x.disconnect()
+        elif do == "shelves" and isinstance(body.get("ids"), list):
+            x.choose_shelves([str(i) for i in body["ids"]])
+        elif do == "not-this":
+            x.not_this(id)
+        elif do == "prepare":
+            ticket = self.adding.free()
+            x.prepare(id, lambda text, title, id: self.adding.choose_text(text, title, id, ticket))
+        else:
+            raise Unexpected("alphaxiv")
         return {}
 
     def _open(self, name: str, yes: bool) -> dict:
@@ -299,6 +343,8 @@ class Handler(BaseHTTPRequestHandler):
             parts = self.path.split("?")[0].strip("/").split("/")
             if parts[0] == "static" and len(parts) == 2 and not posting:
                 return self._file(parts[1])
+            if "/".join(parts) == CALLBACK and self.desk.alphaxiv and not posting:
+                return self._returned()
             app = self.desk.find(parts[0], parts[1]) if len(parts) >= 2 else None
             if not app:
                 return self._send(404, "Please open the full link that was printed when PaperViva started.", "text/plain")
@@ -308,7 +354,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(rest) != 2 or rest[0] != "api":
                 return self._send(404, "Not found.", "text/plain")
             if role == "organiser" and self.desk.adding and rest[1] in (Desk.POST if posting else Desk.GET):
-                found = self.desk.post(rest[1], self._pdf() if rest[1] == "choose" else self._body()) if posting else self.desk.get(app)
+                found = self.desk.post(app, rest[1], self._pdf() if rest[1] == "choose" else self._body()) if posting else self.desk.get(app)
             else:
                 found = app.post(role, rest[1], self._body()) if posting else app.get(role, rest[1])
             if isinstance(found, str):
@@ -321,6 +367,13 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:                            # V18: the reason can give the ranking away, so it goes to the terminal only
             print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
             self._error(500, "Something went wrong on our side. Nothing was lost. Please try again.")
+
+    def _returned(self):
+        """alphaXiv sends the person back here. Anybody can open this address, so it says nothing about the papers. The code in it must not stay in the address bar."""
+        page = self.desk.alphaxiv.returned(dict(parse_qsl(self.path.partition("?")[2], keep_blank_values=True)))
+        if page:
+            return self._send(303, "", "text/plain", {"Location": page})
+        self._send(400, "This sign-in was not started here, or it is too old. Please go back to the PaperViva page and press “Connect alphaXiv” again. If you just signed in, look there first: it may already be connected.", "text/plain")
 
     def _body(self) -> dict:
         size = self.headers.get("Content-Length") or "0"
@@ -355,11 +408,11 @@ class Handler(BaseHTTPRequestHandler):
     def _error(self, status: int, message: str):
         self._send(status, json.dumps({"error": message}), "application/json")
 
-    def _send(self, status: int, text: str | bytes, kind: str):
+    def _send(self, status: int, text: str | bytes, kind: str, more: Optional[dict] = None):
         data, kind = (text, kind) if isinstance(text, bytes) else (text.encode(), f"{kind}; charset=utf-8")
         self.send_response(status)
         for k, v in {"Content-Type": kind, "Content-Length": str(len(data)), "Cache-Control": "no-store",
-                     "Content-Security-Policy": "default-src 'self'", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}.items():
+                     "Content-Security-Policy": "default-src 'self'", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", **(more or {})}.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
@@ -373,28 +426,15 @@ class Server(ThreadingHTTPServer):
 
 
 def serve(app: App | Desk, port: int) -> ThreadingHTTPServer:
-    return Server(("127.0.0.1", port), type("Bound", (Handler,), {"desk": app if isinstance(app, Desk) else Desk(app)}))
+    desk = app if isinstance(app, Desk) else Desk(app)
+    server = Server(("127.0.0.1", port), type("Bound", (Handler,), {"desk": desk}))
+    desk.port = server.server_port
+    return server
 
 
 def only_one(runs: Path):
-    """Holds the folder while the returned file is open. Two programs on one folder could overwrite each other's interview.
-
-    The computer frees it when the program ends, also after a crash.
-    """
-    runs.mkdir(parents=True, exist_ok=True)
-    held = open(runs / "in-use.lock", "a+b")
-    try:
-        if os.name == "nt":
-            import msvcrt
-            held.seek(0)
-            msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        held.close()
-        return None
-    return held
+    """Holds the folder while the returned file is open. Two programs on one folder could overwrite each other's interview."""
+    return hold(runs / "in-use.lock")
 
 
 def service(model: Model) -> str:
@@ -446,17 +486,20 @@ def main():
         sys.exit(str(e))
     asks = name if model else DEFAULT
     adding = Adding(o.papers, ROOT.parent / "runs", lambda folder: Model(READS_PAPERS, folder / "ai-calls.jsonl", o.read_stop))
+    alphaxiv = AlphaXiv(Path.home() / ".paperviva")       # not in the project, which may be shared
     try:
-        server = serve(Desk(app, adding, lambda runs: Model(asks, runs / "ai-calls.jsonl", o.stop)), o.port)
+        server = serve(Desk(app, adding, lambda runs: Model(asks, runs / "ai-calls.jsonl", o.stop), alphaxiv), o.port)
     except OSError:
         sys.exit(f"Port {o.port} is already in use. Choose another one, for example: --port {o.port + 1}")
     for role in ("organiser", "author"):
         print(f"{role:>9}: http://127.0.0.1:{server.server_port}/{role}/{app.codes[role]}/", flush=True)
     app.prepare()
+    alphaxiv.keep_looking()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    alphaxiv.finish()
 
 
 if __name__ == "__main__":

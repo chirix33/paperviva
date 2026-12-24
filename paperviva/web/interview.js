@@ -66,7 +66,7 @@ function part(t, roleWords, changed) {
     done: () => none.checked || picked().length > 0,
     entry: () => ({ topic: t.id, roles: picked(), share: picked().length ? share.value : null, discuss: !talkRow.hidden && talk.checked }),
     box: h("fieldset", {},
-      h("legend", {}, t.name, t.pages.length && h("span", "soft small", ` (${pages(t.pages)})`)),
+      h("legend", {}, t.name, t.pages.length > 0 && h("span", "soft small", ` (${pages(t.pages)})`)),
       roles.map(r => h("label", "choice", r.box, " ", r.words)), talkRow, h("label", "choice", none, " Not my part"), shareRow, message),
   };
 }

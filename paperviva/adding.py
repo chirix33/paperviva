@@ -1,7 +1,7 @@
-"""Adding a paper from the page: choose a PDF, agree, watch it being read (docs/author_tool_plan.md, stage 1).
+"""Adding a paper from the page: choose a PDF or a paper on alphaXiv, agree, watch it being read (docs/author_tool_plan.md, stages 1 and 4b).
 
-    choose    opens the PDF on this computer. Nothing is sent, and nothing is saved.
-    read      after a yes: saves the PDF in papers/<name> and starts the reader in the background
+    choose    opens the PDF, or the text that alphaXiv sent, on this computer. Nothing is sent, and nothing is saved.
+    read      after a yes: saves it in papers/<name> and starts the reader in the background
     view      what the page shows now. The page asks again every few seconds.
 
 One paper is read at a time. Finished steps are saved by the reader, so trying again goes on from there and pays for nothing twice.
@@ -10,18 +10,20 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import sys
 from pathlib import Path
 from threading import Lock, Thread
 from time import monotonic
 from typing import Callable, Optional
 
-from .document import CannotRead, Document, read_pdf
+from .document import CannotRead, Document, read_pdf, read_text
 from .llm import LimitReached, Model, NoUsableReply, Unavailable
 from .reader import NotSuitable, Protected, read_paper
 from .session import Refused
 
-PDF, REFUSED = "paper.pdf", "not-suitable.txt"
+PDF, TEXT, REFUSED, ORIGIN = "paper.pdf", "alphaxiv.txt", "not-suitable.txt", "alphaxiv.json"      # ORIGIN: which paper on alphaXiv this is
+OPENS = {PDF: read_pdf, TEXT: read_text}
 STAGES = ["Checking what kind of paper it is", "Finding its claims, evidence and decisions, and how they connect",
           "Looking for reasons, and for other ways it could have been done", "Checking every statement a second time"]
 STAGE = {"1": 0, "2": 1, "3": 1, "4": 2, "5": 2, "6": 3, "7": 3, "8": 3, "9": 3}         # first figure of a reader step
@@ -35,6 +37,12 @@ def folder_name(file_name: str) -> str:
     return f"paper {name}".strip() if not name or RESERVED.fullmatch(name) else name
 
 
+def _runs(text: str, size: int = 8) -> set[int]:
+    """Every run of 8 words. Two copies of one paper share nearly all of them, two different papers almost none (experiments/alphaxiv_test)."""
+    words = re.findall(r"[^\W_]+", text.lower())
+    return {hash(tuple(words[i:i + size])) for i in range(len(words) - size + 1)}
+
+
 class Adding:
     def __init__(self, papers: Path, runs: Path, model: Callable[[Path], Model]):
         """`model` makes the model that reads papers, with its log in the folder it is given."""
@@ -44,7 +52,9 @@ class Adding:
     def _clear(self):
         self.step = "none"                                # none, chosen, reading, unsure, failed, refused, done
         self.document: Optional[Document] = None
-        self.pdf, self.file_name, self.folder, self.message = b"", "", None, ""
+        self.content, self.kind, self.origin, self.like = b"", PDF, "", None
+        self.file_name, self.folder, self.message = "", None, ""
+        self.ticket = secrets.token_urlsafe(8)            # a yes on the page counts only for the paper it was shown with
         self.stage, self.began = 0, 0.0
 
     # ---------- the papers on this computer ----------
@@ -62,15 +72,37 @@ class Adding:
                 except (OSError, ValueError, KeyError, TypeError):
                     continue
                 found.append({"name": name, "title": title, "ready": True})
-            elif (folder / PDF).exists() and not (folder / REFUSED).exists() and not (self.step == "reading" and folder == self.folder):
+            elif self._kept(folder) and not (folder / REFUSED).exists() and not (self.step == "reading" and folder == self.folder):
                 found.append({"name": name, "title": name, "ready": False})
         return found
 
-    def _same(self, pdf: bytes, text: str) -> Optional[Path]:
+    @staticmethod
+    def _kept(folder: Path) -> Optional[Path]:
+        return next((folder / name for name in OPENS if (folder / name).exists()), None)
+
+    def from_alphaxiv(self) -> dict[str, dict]:
+        """For each paper on alphaXiv that is here: its folder, and whether it was read, is being read, stopped half way or was refused."""
+        found = {}
+        for name, folder in self.folders().items():
+            for id in self._ids(folder):
+                found[id] = {"name": name, "ready": (folder / "graph.json").exists(), "refused": (folder / REFUSED).exists(), "reading": self.step == "reading" and folder == self.folder}
+        return found
+
+    def _alike(self, text: str) -> Optional[dict]:
+        """A paper that is here and shares most of this text: probably another copy or version of it."""
+        mine, best = _runs(text), None
+        for name, folder in self.folders().items():
+            if mine and (folder / "graph.json").exists() and (folder / "manuscript.txt").exists():
+                share = len(mine & _runs((folder / "manuscript.txt").read_text(encoding="utf-8"))) / len(mine)
+                if share >= .5 and (not best or share > best["share"]):
+                    best = {"name": name, "share": share}
+        return best
+
+    def _same(self, content: bytes, text: str) -> Optional[Path]:
         words = text.split()                              # spacing can differ between versions of PaperViva
         for folder in self.folders().values():
-            kept, read = folder / PDF, folder / "manuscript.txt"
-            if kept.exists() and kept.read_bytes() == pdf or read.exists() and read.read_text(encoding="utf-8").split() == words:
+            kept, read = self._kept(folder), folder / "manuscript.txt"
+            if kept and kept.read_bytes() == content or read.exists() and read.read_text(encoding="utf-8").split() == words:
                 return folder
         return None
 
@@ -80,55 +112,91 @@ class Adding:
         if self.step == "reading":
             raise Refused("Another paper is being read. Please wait until it is done.")
 
+    def free(self) -> str:
+        """Before a text is fetched, which takes a moment. When it arrives, it must not take the place of a paper that waits for a yes: a click meant for that one could send this one. Returns the ticket for `choose_text`."""
+        with self.lock:
+            self._idle()
+            if self.step in ("chosen", "unsure", "failed"):
+                raise Refused(f"“{self.file_name}” still waits for your answer at the top of this page. Please answer that first.")
+            return self.ticket
+
     def choose(self, pdf: bytes, file_name: str):
         with self.lock:
             self._idle()
-            self._take(pdf, file_name, None)
+            self._take(pdf, PDF, file_name, None)
+
+    def choose_text(self, text: bytes, title: str, id: str, ticket: str):
+        """A paper on alphaXiv. Its text takes a moment to arrive: `ticket` is from before that."""
+        with self.lock:
+            self._idle()
+            if ticket != self.ticket:
+                raise Refused(f"You chose another paper in the meantime, so we left “{title}” for now.")
+            self._take(text, TEXT, title, None, id)
 
     def go_on(self, name: str):
         """A paper whose reading stopped, for example because PaperViva was closed."""
         with self.lock:
             self._idle()
             folder = self.folders().get(name)
-            if not folder or not (folder / PDF).exists() or (folder / "graph.json").exists():
+            kept = folder and self._kept(folder)
+            if not kept or (folder / "graph.json").exists():
                 raise Refused("This paper is not waiting to be read.")
-            self._take((folder / PDF).read_bytes(), name, folder)
+            self._take(kept.read_bytes(), kept.name, name, folder)
 
-    def _take(self, pdf: bytes, file_name: str, folder: Optional[Path]):
+    def _take(self, content: bytes, kind: str, file_name: str, folder: Optional[Path], origin: str = ""):
         self._clear()
         try:
-            document = read_pdf(pdf)
+            document = OPENS[kind](content)
         except CannotRead as e:
             raise Refused(str(e)) from None
-        folder = folder or self._same(pdf, document.text)
+        folder = folder or self._same(content, document.text)
         if folder and (folder / "graph.json").exists():
+            if origin:
+                self._link(folder, origin, file_name)     # so that it is not offered again
             raise Refused(f"This paper was already read. It is in the list as “{folder.name}”.")
-        self.document, self.pdf, self.file_name, self.folder, self.step = document, pdf, file_name, folder, "chosen"
+        self.document, self.content, self.kind, self.origin, self.like = document, content, kind, origin, self._alike(document.text)
+        self.file_name, self.folder, self.step = file_name, folder, "chosen"
 
     def forget(self):
         with self.lock:
             self._idle()
             self._clear()
 
-    def read(self, anyway: bool = False) -> Path:
+    def read(self, ticket: str, anyway: bool = False) -> Path:
         """Only after the person agreed. `anyway`: also if we are not sure that we support this kind of paper."""
         with self.lock:
             self._idle()
             if not self.document or self.step not in ("chosen", "unsure", "failed"):
-                raise Refused("Please choose a PDF first.")
+                raise Refused("Please choose a paper first.")
+            if ticket != self.ticket:
+                raise Refused("The paper on this page has changed, so nothing was sent. Please look again.")
             if anyway and self.step == "chosen":
                 raise Refused("Please let us check the paper first.")
             folder = self.folder or self._new_folder()
             folder.mkdir(parents=True, exist_ok=True)
-            if not (folder / PDF).exists():
-                (folder / PDF).write_bytes(self.pdf)
+            if not self._kept(folder):
+                (folder / self.kind).write_bytes(self.content)
+            if self.origin:
+                self._link(folder, self.origin, self.file_name)
             (folder / REFUSED).unlink(missing_ok=True)
             self.folder, self.step, self.message, self.stage, self.began = folder, "reading", "", 0, monotonic()
             Thread(target=self._run, args=(self.document, folder, anyway), daemon=True).start()
             return folder
 
+    @staticmethod
+    def _ids(folder: Path) -> list[str]:
+        try:
+            return [str(id) for id in json.loads((folder / ORIGIN).read_text(encoding="utf-8"))["ids"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            return []
+
+    def _link(self, folder: Path, id: str, title: str):
+        """The same paper can stand on alphaXiv more than once, for example when somebody uploads a file again."""
+        ids = [*(x for x in self._ids(folder) if x != id), id]
+        (folder / ORIGIN).write_text(json.dumps({"ids": ids, "title": title}, ensure_ascii=False), encoding="utf-8")
+
     def _new_folder(self) -> Path:
-        name, n = folder_name(self.file_name), 1
+        name, n = folder_name(self.file_name if self.kind == PDF else re.sub(r"[\\/]", " ", self.file_name)), 1      # a title may hold a slash
         taken = {p.name.lower() for d in (self.papers, self.runs) if d.is_dir() for p in d.iterdir()}
         while (found := name if n == 1 else f"{name}-{n}").lower() in taken:
             n += 1
@@ -167,7 +235,7 @@ class Adding:
         with self.lock:
             d = {"step": self.step, "message": self.message}
             if self.document:
-                d |= {"file": self.file_name, "pages": len(self.document.pages), "words": self.document.words, "opening": self.document.paragraph(0)[:200]}
+                d |= {"ticket": self.ticket, "file": self.file_name, "from": "pdf" if self.kind == PDF else "alphaxiv", "id": self.origin, "sent": bool(self.folder and (self.folder / "ai-calls.jsonl").exists()), "like": self.like, "pages": len(self.document.pages) if self.document.paged else None, "words": self.document.words, "opening": self.document.paragraph(0)[:200]}
             if self.step == "reading":
                 d |= {"stages": STAGES, "stage": self.stage, "seconds": round(monotonic() - self.began)}
             if self.step == "done":

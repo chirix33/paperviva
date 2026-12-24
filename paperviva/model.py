@@ -31,7 +31,7 @@ class Strict(BaseModel):
 # ---------- manuscript graph (spec 5-7) ----------
 
 class Anchor(Strict):
-    page: int = Field(ge=1)
+    page: Optional[int] = Field(ge=1)        # None: we do not know where the pages of this paper begin
     kind: Literal["text", "table_cell", "figure", "equation"] = "text"
     quote: str
 

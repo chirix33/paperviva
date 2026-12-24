@@ -1,4 +1,4 @@
-"""Opens a PDF and keeps its plain text (spec 4.1 S0, 4.3). No model is called.
+"""Opens a PDF, or a text that alphaXiv made from one, and keeps its plain text (spec 4.1 S0, 4.3). No model is called.
 
 The stored text is paragraphs with a blank line between them. The pages mark a quotation with text.indexOf(quote), so find()
 always returns words exactly as they stand in that text, never as somebody typed them.
@@ -11,6 +11,7 @@ import unicodedata
 from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import takewhile
 from pathlib import Path
 from typing import Optional
 
@@ -38,6 +39,7 @@ class CannotRead(Exception):
 class Document:
     pages: list[str]                                      # tidied text of each page, paragraphs separated by a blank line
     headings: list[tuple[int, str]] = field(default_factory=list)       # (place in text, words), in order
+    paged: bool = True                                    # False: we could not tell where the pages begin, so no page number is ever given
 
     def __post_init__(self):
         self.text = "\n\n".join(p for p in self.pages if p)
@@ -52,10 +54,10 @@ class Document:
                             re.match(r"(?i)(?:supplementary |online )?appendi(?:x|ces)\b|supplement(?:ary|al) (?:material|information)", h)] or [len(self.text)])
         self.words = len(self.text[:self.main_end].split()) + sum(len(self.text[a:b].split()) for a, b in self._late_methods())
 
-    def page(self, at: int) -> int:
-        return bisect_right(self.starts, at)
+    def page(self, at: int) -> Optional[int]:
+        return bisect_right(self.starts, at) if self.paged else None
 
-    def find(self, quote: str) -> Optional[tuple[int, str]]:
+    def find(self, quote: str) -> Optional[tuple[Optional[int], str]]:
         """The page, and the words exactly as they stand in the text. None if they are not in one paragraph."""
         at = self.locate(quote)
         return at and (self.page(at[0]), self.text[at[0]:at[1]])
@@ -167,7 +169,7 @@ class Document:
                 x, y = max(a, start) - start, min(b, start + len(page)) - start
                 keep = keep[:x] + keep[y:] if x < y else keep
             if keep.strip():
-                out.append(f"[page {n}]\n{keep.strip()}")
+                out.append(f"[page {n}]\n{keep.strip()}" if self.paged else keep.strip())
         return "\n\n".join(out)
 
 
@@ -262,10 +264,58 @@ def read_pdf(source) -> Document:
         raise CannotRead("A page of this PDF is damaged, so the text cannot be read.") from None
     finally:
         pdf.close()
-    count = sum(len(re.findall(r"[^\W\d_]{2,}", t)) for t in raw)
-    if count < 20 or count < 15 * len(raw):
+    if (count := _words(raw)) < 20 or count < 15 * len(raw):
         raise CannotRead("This PDF has no text that a computer can read. It is probably a scan. Run text recognition (OCR) on it first.")
     return tidy(raw)
+
+
+def _words(raw: list[str]) -> int:
+    return sum(len(re.findall(r"[^\W\d_]{2,}", t)) for t in raw)
+
+
+def read_text(raw: bytes) -> Document:
+    """The paper's own text as alphaXiv sends it."""
+    text = raw.decode("utf-8", "replace")
+    pages, sure = _split_pages(text)
+    marks = re.findall(r"(?m)^#{1,4} \S", text[:3000])    # at the start only: a paper about language models can print a prompt with such marks
+    if not sure and (len(marks) >= 3 or re.match(r"\s*#{1,4} \S", text)):                 # a summary has no printed page numbers
+        raise CannotRead("What alphaXiv sent looks like a summary of this paper and not like its own words, so we cannot use it. Please add the PDF instead.")
+    if _words(pages) < 100:
+        raise CannotRead("alphaXiv did not send the text of this paper. Please try again later, or add the PDF instead.")
+    document = tidy(pages)
+    document.paged = sure
+    return document
+
+
+def _split_pages(text: str) -> tuple[list[str], bool]:
+    """alphaXiv puts one blank line between two pages. It does not promise this, and a formula can hold a blank line too, so the
+    number printed at the end of a page decides. False: the numbers do not settle it, and the pages are only our best guess."""
+    out, waiting, unclear = [], [], False
+    parts = re.split(r"\r?\n\r?\n", text.strip("\r\n"))
+    if _numbered_lines(parts):
+        return parts, True
+    for part in parts:
+        waiting.append(part)
+        last = part.strip().split("\n")[-1].strip()
+        printed = int(last) - len(out) if re.fullmatch(r"\d{1,4}", last) else -1       # how many pages end here, says the paper
+        unclear |= printed == 0 and bool(out)               # the same page number again: a formula ended in it, or a supplement counts from 1 again
+        if printed == len(waiting):
+            out, waiting = out + waiting, []
+        elif printed == 1:
+            unclear |= len(out) < 2                       # if page 1 prints no number, a formula that ends in 1 looks just like it
+            out, waiting = [*out, "\n".join(waiting)], []
+    return out + waiting, bool(out) and not unclear and not waiting and all(len(p.split()) < 3000 for p in out + waiting)
+
+
+def _numbered_lines(parts: list[str]) -> bool:
+    """A review copy: every page begins with the numbers of its lines (000 to 054), and the next page counts on (055 to 109). A piece that is not a page cannot do that."""
+    following = None
+    for part in parts:
+        numbers = [int(line) for line in takewhile(re.compile(r"\d{1,4}").fullmatch, (line.strip() for line in part.strip().split("\n")))]
+        if len(numbers) < 20 or numbers != list(range(numbers[0], numbers[0] + len(numbers))) or (numbers[0] > 1 if following is None else numbers[0] != following):
+            return False
+        following = numbers[-1] + 1
+    return len(parts) > 1
 
 
 def tidy(raw: list[str]) -> Document:

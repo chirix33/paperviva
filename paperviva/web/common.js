@@ -44,4 +44,5 @@ export const post = (what, body = {}) => call(what, { method: "POST", headers: {
 export const sendPdf = (what, file) => call(what, { method: "POST", headers: { "Content-Type": "application/pdf", "X-File-Name": encodeURIComponent(file.name) }, body: file });
 
 export const pages = list => list.length ? (list.length > 1 ? "pages " : "page ") + list.join(", ") : "";
+export const onPage = page => page ? `page ${page}` : "page not known";
 export const failed = error => h("p", { class: "notice", role: "alert" }, error.message);

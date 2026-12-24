@@ -329,7 +329,9 @@ def read_paper(document: Document, model: Model, folder, log: Callable = print, 
     if not any(n.type == "Claim" for n in graph.nodes) or not (ranking := rank_topics(graph)):
         raise NotSuitable("The manuscript could not be read well enough: no claim with a usable topic was left after the checks. See held.json for what was dropped.")
     _save(folder / "manuscript.txt", doc.text)            # only now, together with its graph: a run that stops half way must not mix two papers
-    _save(folder / "pages.json", doc.starts)              # where each page begins in that text
+    (folder / "pages.json").unlink(missing_ok=True)
+    if doc.paged:
+        _save(folder / "pages.json", doc.starts)          # where each page begins in that text
     _save(folder / "graph.json", graph.model_dump_json(indent=1))
     _save(folder / "check-this.md", _for_the_organiser(graph, draft))
     count = {b: sum(a.basis == b for n in graph.nodes for a in n.alternatives) for b in ("calculated", "reported", "reasoned")}
@@ -753,7 +755,7 @@ class _Draft:
         for k, (id, found) in enumerate(members.items(), 1):
             name, terms = next((t["name"], list(dict.fromkeys(t["terms"]))) for t in self.topics if t["id"] == id)
             early = any(self.doc.locate(x, front) for x in terms) or any(a <= n["at"][0] < b for n in found for a, b in front)
-            out.append({"id": f"W{k}", "name": name, "pages": sorted({self.doc.page(n["at"][0]) for n in found}), "nodes": [n["id"] for n in found], "mentions": sum(main.count(x) for x in terms),
+            out.append({"id": f"W{k}", "name": name, "pages": sorted({p for n in found if (p := self.doc.page(n["at"][0]))}), "nodes": [n["id"] for n in found], "mentions": sum(main.count(x) for x in terms),
                         "prominence": "front" if early else "heading" if any(x in headings for x in terms) else "body"})
         return out
 
@@ -761,7 +763,7 @@ class _Draft:
 # ---------- the page for the organiser, and the command ----------
 
 def _for_the_organiser(graph: Graph, draft: _Draft) -> str:
-    node, page = graph.node, lambda n: f"page {n.anchors[0].page}: “{n.anchors[0].quote}”"
+    node, page = graph.node, lambda n: f"{f'page {p}' if (p := n.anchors[0].page) else 'page not known'}: “{n.anchors[0].quote}”"
     heads = [f"- **{c}** {node(c).text} (found in: {', '.join(node(c).places)}; {page(node(c))})" for c, w in claim_weights(graph).items() if w == "headline"]
     swaps = [f"- **{n.id}** {n.text} ({page(n)})\n  - Instead: {a.text}\n  - {'In the paper: ' + s['before'] + '. After the change, worked out by code' if a.basis == 'calculated' else 'Quotation'}: {a.working}\n"
              f"  - Effect: **{a.effect}**, on {a.effect_on}: {node(a.effect_on).text}" for n in graph.nodes

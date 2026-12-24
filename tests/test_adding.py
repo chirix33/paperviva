@@ -36,7 +36,7 @@ class Place:
         self.app = App(EX, folder / "runs" / "example")
         self.desk = Desk(self.app, self.adding, self.asks)
         self.server = serve(self.desk, 0)
-        Thread(target=self.server.serve_forever, daemon=True).start()
+        Thread(target=self.server.serve_forever, args=(.02,), daemon=True).start()
 
     def asks(self, runs):
         def send(*_):
@@ -57,6 +57,10 @@ class Place:
     def choose(self, name="My paper.pdf", pages=None):
         return self.ask("choose", self.pdf(name, pages), headers={"X-File-Name": quote(name)})
 
+    def yes(self, **more):
+        """What the button sends: the yes belongs to the paper that the page shows."""
+        return self.ask("read", {"agree": True, "ticket": self.ask("papers")[1]["adding"].get("ticket", ""), **more})
+
     def wait(self):
         end = monotonic() + 15
         while (v := self.ask("papers")[1]["adding"])["step"] == "reading":
@@ -66,7 +70,7 @@ class Place:
 
     def add(self, name="My paper.pdf", pages=None):
         assert self.choose(name, pages)[0] == 200
-        assert self.ask("read", {"agree": True})[0] == 200
+        assert self.yes()[0] == 200
         return self.wait()
 
 
@@ -102,9 +106,19 @@ def test_nothing_is_sent_or_saved_before_a_yes(place):
     assert "Fake" in v["reader"] and "Qwen" in v["asks"] and (v["read_stop"], v["stop"]) == (.5, 1.0)
     for body in ({}, {"agree": False}, {"agree": "yes"}):
         assert place.ask("read", body)[0] == 400
-    assert place.ask("read", {"agree": True, "anyway": True})[0] == 409       # there was no doubt yet that somebody could overrule
-    assert place.ask("forget", {})[0] == 200 and place.ask("read", {"agree": True})[0] == 409
+    assert place.yes(anyway=True)[0] == 409       # there was no doubt yet that somebody could overrule
+    assert place.ask("forget", {})[0] == 200 and place.yes()[0] == 409
     assert not place.model.asked and not place.made and not (place.folder / "papers").exists()
+
+
+def test_a_yes_counts_only_for_the_paper_it_was_shown_with(place):
+    place.choose()
+    old = place.ask("papers")[1]["adding"]["ticket"]
+    place.choose("Of a co-author.pdf", [OTHER])                               # in another tab
+    for ticket in (old, "", None):
+        status, r = place.ask("read", {"agree": True, "ticket": ticket})
+        assert status == 409 and "nothing was sent" in r["error"]
+    assert not place.model.asked and not (place.folder / "papers").exists()
 
 
 def test_a_paper_that_was_read_elsewhere_needs_its_own_yes(place):
@@ -147,7 +161,7 @@ def test_a_failure_keeps_what_was_read_and_can_be_tried_again(place):
     assert v["step"] == "failed" and "try again" in v["message"] and "503" not in v["message"]
     assert [p["ready"] for p in place.ask("papers")[1]["papers"]] == [False]
     place.model = reader()
-    assert place.ask("read", {"agree": True})[0] == 200 and place.wait()["step"] == "done"
+    assert place.yes()[0] == 200 and place.wait()["step"] == "done"
     assert not any(tag[0] in "1234" for tag in place.model.asked)
 
 
@@ -158,7 +172,7 @@ def test_going_on_after_a_restart(place):
     assert place.ask("go-on", {"name": "My paper"})[0] == 200
     assert place.ask("papers")[1]["adding"]["step"] == "chosen"               # it asks again before it sends anything
     place.model = reader()
-    place.ask("read", {"agree": True})
+    place.yes()
     assert place.wait()["name"] == "My paper" and "3-graph" not in place.model.asked
 
 
@@ -177,7 +191,7 @@ def test_papers_we_do_not_support(place):
     place.model = reader(_1=lambda r: r | {"verdict": "unsure", "reason": "It may be a survey."})
     v = place.add("Survey.pdf", [OTHER])
     assert (v["step"], v["message"]) == ("unsure", "It may be a survey.") and "3-graph" not in place.model.asked
-    assert place.ask("read", {"agree": True, "anyway": True})[0] == 200 and place.wait()["step"] == "done"
+    assert place.yes(anyway=True)[0] == 200 and place.wait()["step"] == "done"
     assert not (place.folder / "papers" / "Survey" / REFUSED).exists()
 
 
@@ -207,7 +221,7 @@ def test_one_paper_at_a_time_and_progress(place):
         return r
     place.model = reader(_4=slow)
     place.choose()
-    place.ask("read", {"agree": True})
+    place.yes()
     assert began.wait(10)
     v = place.ask("papers")[1]
     assert v["adding"]["step"] == "reading" and v["adding"]["stage"] == 2 and v["adding"]["stages"] == STAGES and v["papers"] == []
