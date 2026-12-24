@@ -11,10 +11,13 @@ starting_doc_*.md
 # Local Python files
 .venv/
 __pycache__/
+*.egg-info/
 .pytest_cache/
 
 # Saved interviews and links
 runs/
 
-examples/
 experiments/
+
+# Copies of other projects
+repos/

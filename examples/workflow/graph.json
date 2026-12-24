@@ -1,0 +1,511 @@
+{
+ "title": "Comparing two workflows on 100 tasks",
+ "words": 3200,
+ "kinds": [
+  "empirical_quantitative"
+ ],
+ "reviewed_by_person": false,
+ "nodes": [
+  {
+   "id": "C1",
+   "type": "Claim",
+   "subtype": null,
+   "facets": [
+    "framed",
+    "analysed"
+   ],
+   "text": "A had a higher completion rate than B across all assigned tasks.",
+   "status": "reported",
+   "anchors": [
+    {
+     "page": 1,
+     "kind": "text",
+     "quote": "A had a higher completion rate than B across all assigned tasks"
+    }
+   ],
+   "checks": {
+    "quote_found": true,
+    "meaning": "confirmed"
+   },
+   "alternatives": [],
+   "removal_results": [],
+   "produced_by": null,
+   "attached_to": [],
+   "places": [
+    "title",
+    "abstract",
+    "conclusion"
+   ],
+   "passing_mention": false,
+   "reason": null,
+   "phrase_to": null,
+   "phrase_ing": null
+  },
+  {
+   "id": "C2",
+   "type": "Claim",
+   "subtype": null,
+   "facets": [
+    "framed",
+    "analysed"
+   ],
+   "text": "A timed out less often than B.",
+   "status": "reported",
+   "anchors": [
+    {
+     "page": 1,
+     "kind": "text",
+     "quote": "A timed out less often than B"
+    }
+   ],
+   "checks": {
+    "quote_found": true,
+    "meaning": "confirmed"
+   },
+   "alternatives": [],
+   "removal_results": [],
+   "produced_by": null,
+   "attached_to": [],
+   "places": [],
+   "passing_mention": false,
+   "reason": null,
+   "phrase_to": null,
+   "phrase_ing": null
+  },
+  {
+   "id": "D1",
+   "type": "Decision",
+   "subtype": "metric",
+   "facets": [
+    "designed",
+    "analysed"
+   ],
+   "text": "Count every assigned task, including timeouts.",
+   "status": "reported",
+   "anchors": [
+    {
+     "page": 1,
+     "kind": "text",
+     "quote": "counts every assigned task, including timeouts"
+    }
+   ],
+   "checks": {
+    "quote_found": true,
+    "meaning": "confirmed"
+   },
+   "alternatives": [
+    {
+     "text": "Leave out timed-out tasks.",
+     "basis": "calculated",
+     "effect_on": "C1",
+     "effect": "reverses",
+     "working": "A 80/98 = 81.6%; B 72/80 = 90%",
+     "figures": "81.6% and 90%",
+     "defensible": {
+      "value": "disputed",
+      "by": "reader",
+      "why": "Leaving out timeouts changes what is measured."
+     }
+    }
+   ],
+   "removal_results": [],
+   "produced_by": null,
+   "attached_to": [],
+   "places": [],
+   "passing_mention": false,
+   "reason": {
+    "stated": false,
+    "quote": null
+   },
+   "phrase_to": "count every assigned task",
+   "phrase_ing": "counting every assigned task"
+  },
+  {
+   "id": "K1",
+   "type": "Condition",
+   "subtype": null,
+   "facets": [
+    "designed"
+   ],
+   "text": "Both workflows ran on the same 100 tasks with a 60-second limit.",
+   "status": "reported",
+   "anchors": [
+    {
+     "page": 1,
+     "kind": "text",
+     "quote": "given the same 100 tasks with a 60-second limit"
+    }
+   ],
+   "checks": {
+    "quote_found": true,
+    "meaning": "confirmed"
+   },
+   "alternatives": [],
+   "removal_results": [],
+   "produced_by": null,
+   "attached_to": [],
+   "places": [],
+   "passing_mention": false,
+   "reason": {
+    "stated": false,
+    "quote": null
+   },
+   "phrase_to": "give both workflows the same 100 tasks and a 60-second limit",
+   "phrase_ing": "giving both workflows the same 100 tasks and a 60-second limit"
+  },
+  {
+   "id": "T1",
+   "type": "Procedure",
+   "subtype": null,
+   "facets": [
+    "carried_out"
+   ],
+   "text": "Run both workflows on the tasks.",
+   "status": "reported",
+   "anchors": [
+    {
+     "page": 1,
+     "kind": "text",
+     "quote": "Two workflows, A and B, were each given"
+    }
+   ],
+   "checks": {
+    "quote_found": true,
+    "meaning": "confirmed"
+   },
+   "alternatives": [],
+   "removal_results": [],
+   "produced_by": null,
+   "attached_to": [],
+   "places": [],
+   "passing_mention": false,
+   "reason": null,
+   "phrase_to": null,
+   "phrase_ing": null
+  },
+  {
+   "id": "E1",
+   "type": "Evidence",
+   "subtype": null,
+   "facets": [
+    "carried_out",
+    "analysed"
+   ],
+   "text": "A completed 80 of 100 tasks.",
+   "status": "reported",
+   "anchors": [
+    {
+     "page": 1,
+     "kind": "text",
+     "quote": "A completed 80"
+    }
+   ],
+   "checks": {
+    "quote_found": true,
+    "meaning": "confirmed"
+   },
+   "alternatives": [],
+   "removal_results": [],
+   "produced_by": "T1",
+   "attached_to": [],
+   "places": [],
+   "passing_mention": false,
+   "reason": null,
+   "phrase_to": null,
+   "phrase_ing": null
+  },
+  {
+   "id": "E2",
+   "type": "Evidence",
+   "subtype": null,
+   "facets": [
+    "carried_out",
+    "analysed"
+   ],
+   "text": "B completed 72 of 100 tasks.",
+   "status": "reported",
+   "anchors": [
+    {
+     "page": 1,
+     "kind": "text",
+     "quote": "B completed 72"
+    }
+   ],
+   "checks": {
+    "quote_found": true,
+    "meaning": "confirmed"
+   },
+   "alternatives": [],
+   "removal_results": [],
+   "produced_by": "T1",
+   "attached_to": [],
+   "places": [],
+   "passing_mention": false,
+   "reason": null,
+   "phrase_to": null,
+   "phrase_ing": null
+  },
+  {
+   "id": "E3",
+   "type": "Evidence",
+   "subtype": null,
+   "facets": [
+    "carried_out",
+    "analysed"
+   ],
+   "text": "A timed out on 2 tasks.",
+   "status": "reported",
+   "anchors": [
+    {
+     "page": 1,
+     "kind": "text",
+     "quote": "timed out on 2"
+    }
+   ],
+   "checks": {
+    "quote_found": true,
+    "meaning": "confirmed"
+   },
+   "alternatives": [],
+   "removal_results": [],
+   "produced_by": "T1",
+   "attached_to": [],
+   "places": [],
+   "passing_mention": false,
+   "reason": null,
+   "phrase_to": null,
+   "phrase_ing": null
+  },
+  {
+   "id": "E4",
+   "type": "Evidence",
+   "subtype": null,
+   "facets": [
+    "carried_out",
+    "analysed"
+   ],
+   "text": "B timed out on 20 tasks.",
+   "status": "reported",
+   "anchors": [
+    {
+     "page": 1,
+     "kind": "text",
+     "quote": "timed out on 20"
+    }
+   ],
+   "checks": {
+    "quote_found": true,
+    "meaning": "confirmed"
+   },
+   "alternatives": [],
+   "removal_results": [],
+   "produced_by": "T1",
+   "attached_to": [],
+   "places": [],
+   "passing_mention": false,
+   "reason": null,
+   "phrase_to": null,
+   "phrase_ing": null
+  },
+  {
+   "id": "L1",
+   "type": "Limitation",
+   "subtype": null,
+   "facets": [
+    "designed",
+    "analysed"
+   ],
+   "text": "The study covered one region.",
+   "status": "reported",
+   "anchors": [
+    {
+     "page": 1,
+     "kind": "text",
+     "quote": "covers one region"
+    }
+   ],
+   "checks": {
+    "quote_found": true,
+    "meaning": "confirmed"
+   },
+   "alternatives": [],
+   "removal_results": [],
+   "produced_by": null,
+   "attached_to": [
+    "C1"
+   ],
+   "places": [],
+   "passing_mention": false,
+   "reason": null,
+   "phrase_to": null,
+   "phrase_ing": null
+  }
+ ],
+ "groups": [
+  {
+   "id": "G1",
+   "target": "C1",
+   "operator": "AND",
+   "inputs": [
+    "D1",
+    "K1",
+    "E1",
+    "E2"
+   ],
+   "check": "confirmed"
+  },
+  {
+   "id": "G2",
+   "target": "C2",
+   "operator": "AND",
+   "inputs": [
+    "K1",
+    "E3",
+    "E4"
+   ],
+   "check": "confirmed"
+  }
+ ],
+ "edges": [
+  {
+   "source": "E1",
+   "relation": "supports",
+   "target": "C1"
+  },
+  {
+   "source": "E2",
+   "relation": "supports",
+   "target": "C1"
+  },
+  {
+   "source": "D1",
+   "relation": "required_by",
+   "target": "C1"
+  },
+  {
+   "source": "K1",
+   "relation": "sets_scope_of",
+   "target": "C1"
+  },
+  {
+   "source": "L1",
+   "relation": "qualifies",
+   "target": "C1"
+  },
+  {
+   "source": "E3",
+   "relation": "supports",
+   "target": "C2"
+  },
+  {
+   "source": "E4",
+   "relation": "supports",
+   "target": "C2"
+  },
+  {
+   "source": "K1",
+   "relation": "sets_scope_of",
+   "target": "C2"
+  },
+  {
+   "source": "T1",
+   "relation": "produces",
+   "target": "E1"
+  },
+  {
+   "source": "T1",
+   "relation": "produces",
+   "target": "E2"
+  },
+  {
+   "source": "T1",
+   "relation": "produces",
+   "target": "E3"
+  },
+  {
+   "source": "T1",
+   "relation": "produces",
+   "target": "E4"
+  }
+ ],
+ "choices": [
+  {
+   "id": "Q1",
+   "order": 1,
+   "choice": "Count every assigned task, including timeouts.",
+   "link": "calculated",
+   "node": "D1",
+   "claim": "C1",
+   "quote": null,
+   "why": null
+  },
+  {
+   "id": "Q2",
+   "order": 2,
+   "choice": "Run both workflows on the same tasks with the same limit.",
+   "link": "stated",
+   "node": "K1",
+   "claim": "C1",
+   "quote": null,
+   "why": null
+  }
+ ],
+ "topics": [
+  {
+   "id": "W1",
+   "name": "How completion was counted",
+   "pages": [
+    1
+   ],
+   "nodes": [
+    "D1"
+   ],
+   "prominence": "front",
+   "mentions": 4
+  },
+  {
+   "id": "W2",
+   "name": "How the test was set up",
+   "pages": [
+    1
+   ],
+   "nodes": [
+    "K1",
+    "T1"
+   ],
+   "prominence": "front",
+   "mentions": 3
+  },
+  {
+   "id": "W3",
+   "name": "What the completion results show",
+   "pages": [
+    1
+   ],
+   "nodes": [
+    "C1",
+    "E1",
+    "E2",
+    "L1"
+   ],
+   "prominence": "front",
+   "mentions": 5
+  },
+  {
+   "id": "W4",
+   "name": "What the timeout results show",
+   "pages": [
+    1
+   ],
+   "nodes": [
+    "C2",
+    "E3",
+    "E4"
+   ],
+   "prominence": "body",
+   "mentions": 2
+  }
+ ],
+ "claim_weights": null,
+ "inconsistencies": []
+}

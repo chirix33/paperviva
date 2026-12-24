@@ -1,0 +1,3 @@
+Comparing two workflows on 100 tasks (invented example)
+
+Two workflows, A and B, were each given the same 100 tasks with a 60-second limit. A completed 80 and timed out on 2. B completed 72 and timed out on 20. The study counts every assigned task, including timeouts, and covers one region. A timed out less often than B. It concludes that A had a higher completion rate than B across all assigned tasks.

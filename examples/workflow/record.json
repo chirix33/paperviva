@@ -1,0 +1,579 @@
+{
+ "author": "Noor",
+ "manuscript": "Comparing two workflows on 100 tasks",
+ "settings": {
+  "max_questions": 15,
+  "exploratory": false,
+  "importance": true,
+  "choices": true,
+  "followups": true,
+  "role_matching": true,
+  "neutral_topics": []
+ },
+ "scope": [
+  {
+   "topic": "W1",
+   "roles": [
+    "designed"
+   ],
+   "share": "alone",
+   "discuss": false
+  },
+  {
+   "topic": "W2",
+   "roles": [],
+   "share": null,
+   "discuss": false
+  },
+  {
+   "topic": "W3",
+   "roles": [
+    "analysed"
+   ],
+   "share": "shared",
+   "discuss": false
+  },
+  {
+   "topic": "W4",
+   "roles": [
+    "analysed"
+   ],
+   "share": "shared",
+   "discuss": false
+  }
+ ],
+ "ranking": [
+  {
+   "topic": "W1",
+   "tier": "P1",
+   "placed": 1,
+   "focus": "D1",
+   "ask_how_obtained": false,
+   "types": [
+    "explain",
+    "critique",
+    "justify"
+   ],
+   "choice": "Q1"
+  },
+  {
+   "topic": "W3",
+   "tier": "P1",
+   "placed": 1,
+   "focus": "C1",
+   "ask_how_obtained": false,
+   "types": [
+    "critique",
+    "justify",
+    "explain"
+   ],
+   "choice": null
+  },
+  {
+   "topic": "W4",
+   "tier": "P2",
+   "placed": 2,
+   "focus": "C2",
+   "ask_how_obtained": false,
+   "types": [
+    "critique",
+    "justify",
+    "explain"
+   ],
+   "choice": null
+  }
+ ],
+ "checklists": [
+  {
+   "topic": "W1",
+   "focus": "D1",
+   "items": [
+    {
+     "id": "X1",
+     "type": "explain",
+     "kind": "content",
+     "text": "Says timed-out tasks stay in the total and count against a workflow",
+     "label": "how timed-out tasks count",
+     "basis": [
+      "D1"
+     ],
+     "matches": []
+    },
+    {
+     "id": "X2",
+     "type": "explain",
+     "kind": "content",
+     "text": "Gives both rates under this rule",
+     "label": "both rates",
+     "basis": [
+      "E1",
+      "E2"
+     ],
+     "matches": []
+    },
+    {
+     "id": "Q1",
+     "type": "critique",
+     "kind": "open",
+     "text": "Names a change that would alter the comparison",
+     "label": "a change that would alter the comparison",
+     "basis": [],
+     "matches": [
+      {
+       "node": "D1",
+       "alternative": 0
+      }
+     ]
+    },
+    {
+     "id": "Q2",
+     "type": "critique",
+     "kind": "open",
+     "text": "Explains why that change matters",
+     "label": "why that change matters",
+     "basis": [],
+     "matches": [
+      {
+       "node": "E3",
+       "alternative": null
+      },
+      {
+       "node": "E4",
+       "alternative": null
+      }
+     ]
+    },
+    {
+     "id": "J1",
+     "type": "justify",
+     "kind": "open",
+     "text": "Gives a reason for counting every task",
+     "label": "a reason for the choice",
+     "basis": [],
+     "matches": []
+    },
+    {
+     "id": "J2",
+     "type": "justify",
+     "kind": "open",
+     "text": "Names an alternative or a cost",
+     "label": "an alternative or a cost",
+     "basis": [],
+     "matches": []
+    }
+   ],
+   "fingerprint": "649028550c33b3761ffa9c26b729866de7e1f051cd0ad64828db2c3c96c36420"
+  },
+  {
+   "topic": "W3",
+   "focus": "C1",
+   "items": [
+    {
+     "id": "V1",
+     "type": "critique",
+     "kind": "open",
+     "text": "Names a setting where the result may differ",
+     "label": "a setting where the result may differ",
+     "basis": [],
+     "matches": [
+      {
+       "node": "L1",
+       "alternative": null
+      }
+     ]
+    },
+    {
+     "id": "V2",
+     "type": "critique",
+     "kind": "open",
+     "text": "Explains why it may differ",
+     "label": "why the gap could change",
+     "basis": [],
+     "matches": []
+    },
+    {
+     "id": "V3",
+     "type": "justify",
+     "kind": "open",
+     "text": "Gives grounds for reading the gap as real, or for doubting it",
+     "label": "grounds for reading the gap as real or doubting it",
+     "basis": [],
+     "matches": []
+    },
+    {
+     "id": "V4",
+     "type": "explain",
+     "kind": "content",
+     "text": "Says both rates use the same set of tasks",
+     "label": "the shared set of tasks",
+     "basis": [
+      "E1",
+      "E2"
+     ],
+     "matches": []
+    },
+    {
+     "id": "V5",
+     "type": "explain",
+     "kind": "content",
+     "text": "Says how large the gap is",
+     "label": "the size of the gap",
+     "basis": [
+      "E1",
+      "E2"
+     ],
+     "matches": []
+    }
+   ],
+   "fingerprint": "570d52fa0d8ed33d67012be0043e1f03489b8125a7b47ffaa853c80706371e4b"
+  },
+  {
+   "topic": "W4",
+   "focus": "C2",
+   "items": [
+    {
+     "id": "U1",
+     "type": "critique",
+     "kind": "open",
+     "text": "Names a case where fewer timeouts would not mean a better workflow",
+     "label": "a case where fewer timeouts would not mean a better workflow",
+     "basis": [],
+     "matches": []
+    },
+    {
+     "id": "U2",
+     "type": "justify",
+     "kind": "open",
+     "text": "Gives grounds for reading the difference in timeouts as real, or for doubting it",
+     "label": "grounds for reading the difference as real or doubting it",
+     "basis": [],
+     "matches": []
+    },
+    {
+     "id": "U3",
+     "type": "explain",
+     "kind": "content",
+     "text": "Gives both timeout counts and which is lower",
+     "label": "both timeout counts",
+     "basis": [
+      "E3",
+      "E4"
+     ],
+     "matches": []
+    }
+   ],
+   "fingerprint": "10a8c54e149fb6ad9711d95b143b8d39f07ebaa2d0acefdaa06d238afb39d9ec"
+  }
+ ],
+ "plan": {
+  "total": 14,
+  "shares": {
+   "W1": 5,
+   "W3": 5,
+   "W4": 4
+  },
+  "chosen": [
+   "W1",
+   "W3",
+   "W4"
+  ],
+  "pool": 0
+ },
+ "shown_limit": 15,
+ "events": [
+  {
+   "event": "asked",
+   "turn": 1,
+   "topic": "W1",
+   "move": "ask",
+   "type": "explain",
+   "text": "What does counting every assigned task tell us about the two workflows?",
+   "neutral": false
+  },
+  {
+   "event": "replied",
+   "turn": 1,
+   "reply": "answer",
+   "text": "A completed 80% and B completed 72%.",
+   "readings": [
+    {
+     "item": "X2",
+     "result": "met_checked",
+     "quote": "A completed 80% and B completed 72%",
+     "matched": [],
+     "manuscript_quote": null
+    },
+    {
+     "item": "X1",
+     "result": "not_shown",
+     "quote": null,
+     "matched": [],
+     "manuscript_quote": null
+    }
+   ],
+   "new_choice": false,
+   "dropped": []
+  },
+  {
+   "event": "asked",
+   "turn": 2,
+   "topic": "W1",
+   "move": "probe",
+   "type": "explain",
+   "text": "How do timed-out tasks affect that comparison?",
+   "neutral": false
+  },
+  {
+   "event": "replied",
+   "turn": 2,
+   "reply": "answer",
+   "text": "We count timeouts because we care about every assigned task. Excluding them removes more failures from B, so B would come out ahead.",
+   "readings": [
+    {
+     "item": "X1",
+     "result": "met_checked",
+     "quote": "Excluding them removes more failures from B",
+     "matched": [],
+     "manuscript_quote": null
+    },
+    {
+     "item": "Q1",
+     "result": "met_checked",
+     "quote": "B would come out ahead",
+     "matched": [
+      {
+       "node": "D1",
+       "alternative": 0
+      }
+     ],
+     "manuscript_quote": null
+    },
+    {
+     "item": "Q2",
+     "result": "met_checked",
+     "quote": "removes more failures from B",
+     "matched": [
+      {
+       "node": "E3",
+       "alternative": null
+      },
+      {
+       "node": "E4",
+       "alternative": null
+      }
+     ],
+     "manuscript_quote": null
+    },
+    {
+     "item": "J1",
+     "result": "met_unchecked",
+     "quote": "We count timeouts because we care about every assigned task",
+     "matched": [],
+     "manuscript_quote": null
+    },
+    {
+     "item": "J2",
+     "result": "met_unchecked",
+     "quote": "Excluding them removes more failures from B, so B would come out ahead",
+     "matched": [],
+     "manuscript_quote": null
+    }
+   ],
+   "new_choice": false,
+   "dropped": []
+  },
+  {
+   "event": "asked",
+   "turn": 3,
+   "topic": "W3",
+   "move": "ask",
+   "type": "critique",
+   "text": "When might this result not hold somewhere else?",
+   "neutral": false
+  },
+  {
+   "event": "replied",
+   "turn": 3,
+   "reply": "unreadable",
+   "text": "Not sure it carries over. That region had a fast network.",
+   "readings": [],
+   "new_choice": false,
+   "dropped": []
+  },
+  {
+   "event": "asked",
+   "turn": 4,
+   "topic": "W3",
+   "move": "ask_again",
+   "type": "critique",
+   "text": "Sorry, I did not follow that. Could you put it another way?",
+   "neutral": false
+  },
+  {
+   "event": "replied",
+   "turn": 4,
+   "reply": "answer",
+   "text": "It only tells us about that one region. If the network is slower elsewhere, timeouts could rise and the gap could change.",
+   "readings": [
+    {
+     "item": "V1",
+     "result": "met_checked",
+     "quote": "It only tells us about that one region",
+     "matched": [
+      {
+       "node": "L1",
+       "alternative": null
+      }
+     ],
+     "manuscript_quote": null
+    },
+    {
+     "item": "V2",
+     "result": "met_unchecked",
+     "quote": "If the network is slower elsewhere, timeouts could rise and the gap could change",
+     "matched": [],
+     "manuscript_quote": null
+    }
+   ],
+   "new_choice": false,
+   "dropped": []
+  },
+  {
+   "event": "asked",
+   "turn": 5,
+   "topic": "W3",
+   "move": "ask",
+   "type": "justify",
+   "text": "Why do you read this gap as a real difference between the workflows?",
+   "neutral": false
+  },
+  {
+   "event": "replied",
+   "turn": 5,
+   "reply": "skip",
+   "text": "I'd rather skip that one.",
+   "readings": [],
+   "new_choice": false,
+   "dropped": []
+  },
+  {
+   "event": "asked",
+   "turn": 6,
+   "topic": "W3",
+   "move": "ask",
+   "type": "explain",
+   "text": "What makes the two completion rates comparable?",
+   "neutral": false
+  },
+  {
+   "event": "replied",
+   "turn": 6,
+   "reply": "answer",
+   "text": "Both are out of the same 100 tasks.",
+   "readings": [
+    {
+     "item": "V4",
+     "result": "met_checked",
+     "quote": "Both are out of the same 100 tasks",
+     "matched": [],
+     "manuscript_quote": null
+    },
+    {
+     "item": "V5",
+     "result": "not_shown",
+     "quote": null,
+     "matched": [],
+     "manuscript_quote": null
+    }
+   ],
+   "new_choice": false,
+   "dropped": []
+  },
+  {
+   "event": "asked",
+   "turn": 7,
+   "topic": "W3",
+   "move": "probe",
+   "type": "explain",
+   "text": "What else can you say about how the two rates compare?",
+   "neutral": false
+  },
+  {
+   "event": "replied",
+   "turn": 7,
+   "reply": "answer",
+   "text": "I'd have to look at the table again.",
+   "readings": [
+    {
+     "item": "V5",
+     "result": "not_shown",
+     "quote": null,
+     "matched": [],
+     "manuscript_quote": null
+    }
+   ],
+   "new_choice": false,
+   "dropped": []
+  },
+  {
+   "event": "asked",
+   "turn": 8,
+   "topic": "W4",
+   "move": "ask",
+   "type": "critique",
+   "text": "When might fewer timeouts not mean a better workflow?",
+   "neutral": false
+  },
+  {
+   "event": "replied",
+   "turn": 8,
+   "reply": "not_my_part",
+   "text": "I didn't work on the timeout part in the end.",
+   "readings": [],
+   "new_choice": false,
+   "dropped": []
+  },
+  {
+   "event": "scope_changed",
+   "entry": {
+    "topic": "W4",
+    "roles": [],
+    "share": null,
+    "discuss": false
+   },
+   "ranking": [
+    {
+     "topic": "W1",
+     "tier": "P1",
+     "placed": 1,
+     "focus": "D1",
+     "ask_how_obtained": false,
+     "types": [
+      "explain",
+      "critique",
+      "justify"
+     ],
+     "choice": "Q1"
+    },
+    {
+     "topic": "W3",
+     "tier": "P1",
+     "placed": 1,
+     "focus": "C1",
+     "ask_how_obtained": false,
+     "types": [
+      "critique",
+      "justify",
+      "explain"
+     ],
+     "choice": null
+    }
+   ],
+   "checklists": []
+  },
+  {
+   "event": "closed",
+   "reason": "nothing_left"
+  }
+ ]
+}

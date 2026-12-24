@@ -1,0 +1,110 @@
+{
+  "note": "Stands in for the AI parts in the invented example: question wording, checklists and the reading of a few example answers.",
+  "general": {
+    "ask_again": "Sorry, I did not follow that. Could you put it another way?",
+    "neutral": "Is there anything you would like to add?",
+    "experience": "What other options came up while you were doing this work?",
+    "reflection": "Which part of this work did you feel least sure about?",
+    "disclosure": "You mentioned something we had not talked about. Could you say more about it?"
+  },
+  "topics": {
+    "W1.D1": {
+      "explain": {
+        "ask": "What does counting every assigned task tell us about the two workflows?",
+        "probe": "How do timed-out tasks affect that comparison?",
+        "rephrase": "Think of the rule you used for counting tasks. What does it let you say about A and B?",
+        "examples": {
+          "ask": {"text": "A completed 80% and B completed 72%.", "readings": [
+            {"item": "X2", "result": "met_checked", "quote": "A completed 80% and B completed 72%"},
+            {"item": "X1", "result": "not_shown"}]},
+          "probe": {"text": "We count timeouts because we care about every assigned task. Excluding them removes more failures from B, so B would come out ahead.", "from_record": 2}
+        }
+      },
+      "critique": {
+        "ask": "When could this way of counting give a misleading picture?",
+        "probe": "What makes you say that?",
+        "rephrase": "Can you think of a case where counting this way would not be fair to one of the workflows?",
+        "examples": {
+          "ask": {"text": "If you left out the timeouts, B would come out ahead.", "readings": [
+            {"item": "Q1", "result": "met_checked", "quote": "If you left out the timeouts, B would come out ahead", "matched": [{"node": "D1", "alternative": 0}]},
+            {"item": "Q2", "result": "not_shown"}]},
+          "probe": {"text": "B had 20 timeouts and A only 2, so leaving them out removes far more failures from B.", "readings": [
+            {"item": "Q2", "result": "met_checked", "quote": "leaving them out removes far more failures from B", "matched": [{"node": "E3"}, {"node": "E4"}]}]}
+        }
+      },
+      "justify": {
+        "ask": "Why did you choose to count every assigned task?",
+        "probe": "Can you say more about how you settled on that?",
+        "rephrase": "What made this way of counting the right one for your study?",
+        "examples": {
+          "ask": {"text": "People who use these workflows need every task finished, so for them a timeout is a failure.", "readings": [
+            {"item": "J1", "result": "met_unchecked", "quote": "People who use these workflows need every task finished"},
+            {"item": "J2", "result": "not_shown"}]},
+          "probe": {"text": "The cost is that one slow step can hide good work on the rest of a task.", "readings": [
+            {"item": "J2", "result": "met_unchecked", "quote": "The cost is that one slow step can hide good work"}]}
+        }
+      }
+    },
+    "W3.C1": {
+      "critique": {
+        "ask": "When might this result not hold somewhere else?",
+        "probe": "What would be behind that?",
+        "rephrase": "Where or when would you expect a different result?",
+        "examples": {
+          "ask": {"text": "Not sure it carries over. That region had a fast network.", "unreadable": true},
+          "ask_again": {"text": "It only tells us about that one region. If the network is slower elsewhere, timeouts could rise and the gap could change.", "from_record": 4},
+          "rephrase": {"text": "It only tells us about that one region. If the network is slower elsewhere, timeouts could rise and the gap could change.", "from_record": 4}
+        }
+      },
+      "justify": {
+        "ask": "Why do you read this gap as a real difference between the workflows?",
+        "probe": "What else went into that reading?",
+        "rephrase": "What convinces you, or does not convince you, that A really did better?",
+        "examples": {
+          "ask": {"text": "I'd rather skip that one.", "kind": "skip"},
+          "rephrase": {"text": "It is eight points on the same tasks, but a single run cannot rule out luck.", "readings": [
+            {"item": "V3", "result": "met_unchecked", "quote": "a single run cannot rule out luck"}]}
+        }
+      },
+      "explain": {
+        "ask": "What makes the two completion rates comparable?",
+        "probe": "What else can you say about how the two rates compare?",
+        "rephrase": "Why is it fair to put the two completion rates side by side?",
+        "examples": {
+          "ask": {"text": "Both are out of the same 100 tasks.", "from_record": 6},
+          "probe": {"text": "I'd have to look at the table again.", "from_record": 7}
+        }
+      }
+    },
+    "W4.C2": {
+      "critique": {
+        "ask": "When might fewer timeouts not mean a better workflow?",
+        "probe": "Can you tell me more about that?",
+        "rephrase": "Could a workflow time out less often and still be the worse one?",
+        "examples": {
+          "ask": {"text": "I didn't work on the timeout part in the end.", "kind": "not_my_part"},
+          "rephrase": {"text": "Yes, if it stops early with a wrong answer instead of running out of time.", "readings": [
+            {"item": "U1", "result": "met_unchecked", "quote": "if it stops early with a wrong answer"}]}
+        }
+      },
+      "justify": {
+        "ask": "Why do you read the difference in timeouts as a real one?",
+        "probe": "What else went into that reading?",
+        "rephrase": "What convinces you, or does not convince you, that A really times out less?",
+        "examples": {
+          "ask": {"text": "Eighteen fewer timeouts on the same tasks is a lot, though it was a single run.", "readings": [
+            {"item": "U2", "result": "met_unchecked", "quote": "Eighteen fewer timeouts on the same tasks is a lot"}]}
+        }
+      },
+      "explain": {
+        "ask": "What did you find about timeouts?",
+        "probe": "Can you tell me more about that?",
+        "rephrase": "How did the two workflows differ in running out of time?",
+        "examples": {
+          "ask": {"text": "A ran out of time twice and B twenty times.", "readings": [
+            {"item": "U3", "result": "met_checked", "quote": "A ran out of time twice and B twenty times"}]}
+        }
+      }
+    }
+  }
+}
