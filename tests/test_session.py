@@ -1,9 +1,11 @@
 """The example run through the same calls the pages make."""
 import json
 import random
+from pathlib import Path
 
 import pytest
 
+import paperviva
 from paperviva.model import Record, ScopeEntry
 from paperviva.report import build_report
 from paperviva.scripted import Scripted
@@ -52,6 +54,23 @@ def test_the_author_sees_nothing_about_the_ranking(tmp_path):
         e = view["example"]
         i.reply(view["turn"], e["reply"], e["text"], ("analysed",) if e["reply"] == "not_my_part" else ())
     assert set(view) == {"title", "name", "interview", "service", "step"}
+
+
+def test_the_author_can_pick_a_name_from_the_paper(tmp_path):
+    i = fresh(tmp_path)
+    assert i.author_view()["authors"] == []                                   # none printed, so the page asks them to type it
+    i.graph = i.graph.model_copy(update={"authors": ["Noor Example", "Sam Sample"]})
+    assert i.author_view()["authors"] == ["Noor Example", "Sam Sample"]
+    i.begin("Somebody Else", load_record().scope)                             # not in the list: a typed name is as good
+    assert i.record.author == "Somebody Else" and "authors" not in i.author_view()
+
+
+def test_the_page_offers_the_names():
+    page = (Path(paperviva.__file__).parent / "web" / "interview.js").read_text(encoding="utf-8")
+    assert "who(v.authors || []" in page and 'h("option", { value: "other" }, "My name is not in this list")' in page
+    assert "We do not tell the service which author is answering" in page and "the text of the paper is sent along with your answers, and your name may be printed there" in page
+    assert 'names.map((n, i) => h("option", { value: String(i) }, n))' in page and 'other.hidden ? names[list.value] || "" : typed.value.trim()' in page     # the name that is shown is the one that is sent
+    assert '"button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)"' in page and "drafts.delete(body.turn + 1);" in page and "again ? drafts.set(now.turn" in page                          # and it stays so while we wait
 
 
 def test_scope_is_checked_before_the_interview(tmp_path):

@@ -12,14 +12,21 @@ const draft = () => (drafts.get(view.turn) || "").trim();
 let view;
 
 async function act(what, body) {
-  const buttons = [...document.querySelectorAll("button:not(:disabled)")];
-  buttons.forEach(b => b.disabled = true);
+  const buttons = [...document.querySelectorAll("button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")];
+  buttons.forEach(b => b.disabled = true);                   // also the name, the ticks and the answer: what is seen is what was sent
   problem.replaceChildren(view.service && WAIT[what] ? h("p", { class: "soft", role: "status" }, WAIT[what]) : "");
   try {
-    draw(await post(what, { interview: view.interview, ...body }));
+    const next = await post(what, { interview: view.interview, ...body });
+    if (what === "reply" && body.reply !== "rephrase") drafts.delete(body.turn + 1);      // left there if "What do you mean?" failed before
+    draw(next);
   } catch (e) {
     buttons.forEach(b => b.disabled = false);
     const now = await get("interview").catch(() => null);
+    if (body?.text && now?.earlier?.at(-1)?.answer === body.text) drafts.delete(view.turn + 1);      // it was sent after all
+    if (what === "reply" && now?.interview === view.interview && now.step === "question" && now.turn > view.turn) {      // the text stays only if this is the same question in other words
+      const again = now.turn === view.turn + 1 && view.buttons.includes("rephrase") && now.buttons.includes("wrong_question") && !now.buttons.includes("rephrase");
+      again ? drafts.set(now.turn, drafts.get(view.turn) || "") : drafts.delete(now.turn);
+    }
     if (now && ["interview", "step", "turn"].some(k => now[k] !== view[k])) draw(now);      // for example, answered in another tab
     problem.replaceChildren(failed(e));
     problem.scrollIntoView({ block: "nearest" });
@@ -71,20 +78,34 @@ function part(t, roleWords, changed) {
   };
 }
 
+/** The author picks their name from those printed on the paper. An anonymous paper has none, so there they type it. */
+function who(names, changed) {
+  const typed = h("input", { type: "text", id: "name", autocomplete: "name", maxlength: 100, oninput: changed });
+  if (!names.length) return { rows: [h("label", { for: "name" }, "Your name"), typed], name: () => typed.value.trim(), ask: "Please type your name.", focus: () => typed.focus() };
+  const other = h("div", { hidden: true }, h("label", { for: "name" }, "Type your name"), typed);
+  const list = h("select", { id: "who", onchange: () => {
+    other.hidden = list.value !== "other";                  // the cursor stays here: with the arrow keys, people pass this entry
+    changed();
+  } }, h("option", { value: "" }, "Choose your name"), names.map((n, i) => h("option", { value: String(i) }, n)), h("option", { value: "other" }, "My name is not in this list"));
+  return { rows: [h("label", { for: "who" }, "Your name"), list, other],
+    get ask() { return other.hidden ? "Please choose your name from the list. If it is not there, choose “My name is not in this list” and type it." : "Please type your name."; },
+    name: () => other.hidden ? names[list.value] || "" : typed.value.trim(), focus: () => (other.hidden ? list : typed).focus() };
+}
+
 function scope(v) {
-  const name = h("input", { type: "text", id: "name", autocomplete: "name", maxlength: 100 });
-  const next = h("div", { "aria-live": "polite" }), changed = () => next.replaceChildren();
+  const next = h("div", { "aria-live": "polite" }), missing = h("div", {}), changed = () => { next.replaceChildren(); missing.replaceChildren(); };
+  const author = who(v.authors || [], changed);              // a program that was started before an update does not send them yet
   const parts = v.topics.map(t => part(t, v.roles, changed));
-  const body = () => ({ name: name.value, scope: parts.map(p => p.entry()) });
+  const body = () => ({ name: author.name(), scope: parts.map(p => p.entry()) });
 
   async function check(event) {
     event.preventDefault();
     problem.replaceChildren();
     changed();
     parts.forEach(p => p.message.replaceChildren());
-    if (!name.value.trim()) {
-      problem.replaceChildren(failed(new Error("Please type your name.")));
-      return name.focus();
+    if (!author.name()) {
+      missing.replaceChildren(failed(new Error(author.ask)));
+      return author.focus();
     }
     const open = parts.filter(p => !p.done());
     if (open.length) {
@@ -100,7 +121,7 @@ function scope(v) {
         h("p", {}, found.limit
           ? `Up to ${found.limit} questions, about ${found.minutes} minutes. It may end sooner. You can pause at any time.`
           : "With these choices there is nothing to ask you. Is there any part you would like to talk about? If not, you can finish here. That says nothing about you."),
-        v.service && h("p", "notice", `Your answers are read by an AI model (${v.service}). They are sent over the internet, with settings under which the service does not store them or use them for training. They are sent without the name you typed above, so please do not write your name, or anything private, in an answer. The organiser has already sent the manuscript to such a service.`),
+        v.service && h("p", "notice", `Your answers are read by an AI model (${v.service}). They are sent over the internet, with settings under which the service does not store them or use them for training. We do not tell the service which author is answering. But the text of the paper is sent along with your answers, and your name may be printed there. Please do not write your name, or anything private, in an answer. The organiser has already sent the manuscript to such a service.`),
         h("p", "small soft", "Your answers are saved on this computer. The organiser can read them and the report. The report shows what you said, in your own words. It has no score or grade."),
         h("button", { type: "button", class: "main", onclick: () => act("begin", body()) }, found.limit ? "Start the interview" : "Finish")));
       next.scrollIntoView({ block: "end" });
@@ -111,14 +132,17 @@ function scope(v) {
 
   show(h("h1", {}, "What did you work on?"),
     h("p", {}, "These are the parts of the manuscript, in the order of its pages. Tick everything you did. We only ask about your own part, and “Not my part” never counts against you."),
-    h("form", { onsubmit: check }, h("label", { for: "name" }, "Your name"), name, parts.map(p => p.box), problem, h("button", "main", "Check my choices")),
+    h("form", { onsubmit: check }, author.rows, missing, parts.map(p => p.box), problem, h("button", "main", "Check my choices")),
     next);
 }
 
 // ---------- the interview ----------
 
 function question(v) {
-  const text = h("textarea", { id: "answer", "aria-labelledby": "question", oninput: () => drafts.set(v.turn, text.value) });
+  const text = h("textarea", { id: "answer", "aria-labelledby": "question", oninput: () => {
+    drafts.set(v.turn, text.value);
+    if (drafts.has(v.turn + 1)) drafts.set(v.turn + 1, text.value);
+  } });
   text.value = drafts.get(v.turn) || "";
   const extra = h("div", {}), hint = h("strong", {});
   const send = (reply, more = {}) => {

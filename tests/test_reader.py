@@ -8,12 +8,13 @@ from types import SimpleNamespace
 
 import pytest
 
+import paperviva.document as document
 import paperviva.reader as reader
 from paperviva.document import CannotRead, Document, calculate, has_symbols, numbers, read_pdf, tidy
 from paperviva.importance import claim_weights, rank_topics, statement_importance
 from paperviva.llm import NoUsableReply, Unavailable
 from paperviva.model import Graph, graph_errors
-from paperviva.reader import NotSuitable, name_errors, read_paper, recompute
+from paperviva.reader import NotSuitable, name_errors, printed_authors, read_paper, recompute
 
 PAPER = ["Comparing two workflows on 100 tasks (invented example)",
          "Two workflows, A and B, were each given the same 100 tasks with a 60-second limit. A completed 80 and timed out on 2. B completed 72 and timed out on 20. "
@@ -22,12 +23,12 @@ PAPER = ["Comparing two workflows on 100 tasks (invented example)",
 
 
 def make_pdf(path, pages, width=88):
-    """A PDF written by hand: every page is a list of paragraphs."""
+    """A PDF written by hand: every page is a list of paragraphs, or the drawing commands themselves."""
     esc = lambda s: s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
     objects, kids = ["<</Type/Catalog/Pages 2 0 R>>", "", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"], []
     for paragraphs in pages:
-        lines = [x for p in paragraphs for x in [*textwrap.wrap(p, width), ""]]
-        body = "BT /F1 11 Tf 50 780 Td 15 TL " + " ".join(f"({esc(x)}) Tj T*" for x in lines) + " ET"
+        lines = [] if isinstance(paragraphs, str) else [x for p in paragraphs for x in [*textwrap.wrap(p, width), ""]]
+        body = paragraphs if isinstance(paragraphs, str) else "BT /F1 11 Tf 50 780 Td 15 TL " + " ".join(f"({esc(x)}) Tj T*" for x in lines) + " ET"
         kids.append(len(objects) + 1)
         objects += [f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents {kids[-1] + 1} 0 R/Resources<</Font<</F1 3 0 R>>>>>>", f"<</Length {len(body)}>>stream\n{body}\nendstream"]
     objects[1] = f"<</Type/Pages/Kids[{' '.join(f'{k} 0 R' for k in kids)}]/Count {len(kids)}>>"
@@ -76,8 +77,54 @@ def test_printed_line_numbers_are_left_out():
     assert "\n\n".join(tidy([f"Runs that were right\n{count(3, 9)}\nThat is all we found."]).pages).count("5") == 1      # a short column of figures stays
 
 
+LOOSE = [(50, 700, "Sebastian Moller, Tran Lo"), (270.1, 700, r"\303"), (270.6, 694, "."), (279, 700, "c, Ana Munoz of stat.ME"), (163.4, 700, r"\310"), (371.2, 700, r"\304")]
+
+
+def test_loose_accents_go_back_to_their_letters(tmp_path):
+    """Many PDFs draw the accent as a sign of its own. Its place on the page decides, not its place in the text."""
+    line = lambda x, y, s: f"1 0 0 1 {x} {y} Tm ({s}) Tj "
+    body = "BT /F1 20 Tf " + "".join(line(*a) for a in LOOSE) + "".join(line(50, 600 - 24 * i, "Each task was done by the same people in the same week.") for i in range(6)) + "ET"
+    text = read_pdf(make_pdf(tmp_path / "loose.pdf", [body])).text
+    assert text.startswith("Sebastian Möller, Tran Lộc, Ana Muñoz of stat.ME") and not re.search("[¨ˆ˜]", text)
+
+
+class Page:
+    """A page as pdfium gives it, for fonts that a PDF written by hand cannot have: (sign, left, width, bottom, height, size, line, unknown to the font)."""
+    def __init__(self, *signs):
+        self.signs = [(*s, *(0, 5, 0, 7, 10, 0, 0)[len(s) - 1:]) for s in signs]
+
+    def count_chars(self):
+        return len(self.signs)
+
+    def get_charbox(self, i):
+        _, left, width, bottom, height, *_ = self.signs[i]
+        return left, bottom, left + width, bottom + height
+
+
+def test_letters_that_older_fonts_lose(monkeypatch):
+    def origin(page, i, x, y):
+        y.value = page.signs[i][6]
+        return 1
+    monkeypatch.setattr(document.pdfium, "raw", SimpleNamespace(FPDFText_GetCharOrigin=origin, FPDFText_GetUnicode=lambda p, i: ord(p.signs[i][0]),
+                                                                FPDFText_GetFontSize=lambda p, i: p.signs[i][5], FPDFText_HasUnicodeMapError=lambda p, i: p.signs[i][7]))
+    word = lambda s, unknown=0: [(c, 6 * i, 0 if c == " " else 5, 0, 0 if c == " " else 7, 10, 0, unknown) for i, c in enumerate(s)]
+    fix = lambda signs: document._with_accents(Page(*signs), "".join(s[0] for s in signs))
+    assert fix(word("\x8aukasz \xc7a\xa7lar\xa7", 1)) == "Łukasz Çağlar§"                               # the last one is a footnote mark
+    assert fix(word("\x8aukasz a\xa7b", 0)) == "\x8aukasz a\xa7b"                                       # the font says what they are
+    stroke = [*word("Kiko"), (" ", 24, 2, 3, 1, 10, 0, 1), ("l", 24, 2), ("a", 27, 5)]
+    assert fix(stroke) == "Kikoła" and fix([*word("Kiko"), (" ", 24, 0, 0, 0, 10, 0, 1), ("l", 28, 2), ("a", 31, 5)]) == "Kiko la"
+    mark = lambda size, line: fix([*word("Noor"), ("a", 24, 3, 3, 4, size, line)])
+    assert mark(7, 4) == "Noor a" and mark(10, 0) == mark(7, 0) == mark(7, -2) == "Noora"                  # smaller and higher, not one of them
+
+
+def test_loose_accents_in_a_text_from_alphaxiv():
+    assert document._accents_inside("Koji´c, M¨oller, Franqu`es, Ionu¸t, ´Alvaro, Nguy˜ˆen, Mart´ı") == "Kojić, Möller, Franquès, Ionuţ, Álvaro, Nguyễn, Martí"
+    assert document._accents_inside("the `best' of 5´2 and x ˆ y or ˜42") == "the `best' of 5´2 and x ˆ y or ˜42"
+    body = " ".join(["Each task was done by the same people in the same week."] * 12)
+    assert document.read_text(f"A study of tasks\nTanja Koji´c, Sebastian M¨oller\nAbstract\n{body}".encode()).text.count("Kojić, Sebastian Möller") == 1
+
+
 def test_a_locked_pdf(tmp_path, monkeypatch):
-    import paperviva.document as document
 
     def refuse(_):
         raise document.pdfium.PdfiumError("Failed to load document (PDFium: Incorrect password error).")
@@ -314,6 +361,127 @@ def test_the_worked_example(paper, tmp_path):
     assert (tmp_path / "manuscript.txt").read_text(encoding="utf-8") == paper.text and Graph.model_validate_json((tmp_path / "graph.json").read_text(encoding="utf-8")) == graph
     page = (tmp_path / "check-this.md").read_text(encoding="utf-8")
     assert "In the paper: A 80/100 = 80%; B 72/100 = 72%. After" in page and "81.6%" in page and main.text in page and "reviewed_by_person" in page
+
+
+def test_the_names_of_the_authors_are_those_printed_on_the_paper(tmp_path):
+    top = "A study of tasks Noor Example1,2, Mary-Ann O'Hara1* Li Wei3 1University of Somewhere noor@example.org"
+    d = doc_of(f"{top}\n\nAbstract\n\nAs Smith (2020) showed, tasks differ. {'word ' * 1600}", "Thanks to Kim Later for reading a draft.")
+    names = ["Li Wei", "Noor  Example", "Mary-Ann O'Hara", "noor example", "Invented Person", "Kim Later", "noor@example.org", "Example1", "", None, 7]
+    assert printed_authors(d, names) == ["Noor Example", "Mary-Ann O'Hara", "Li Wei"]       # the paper's order; nothing that is not printed there
+    assert printed_authors(d, None) == printed_authors(d, "x") == printed_authors(d, {"a": 1}) == []
+    pdf = read_pdf(make_pdf(tmp_path / "named.pdf", [[PAPER[0], "Noor Example, Sam Sample", PAPER[1]]]))
+    named, _ = read(pdf, tmp_path / "1", Fake(_1=lambda r: r | {"authors": ["Sam Sample", "Noor Example"]}))
+    assert named.authors == ["Noor Example", "Sam Sample"] and read(pdf, tmp_path / "2")[0].authors == []     # a reply without names is fine: then they type it
+
+
+@pytest.mark.parametrize("printed, names", [
+    ("Noor Example1,2, Sam Sample1* and Li Wei3", ["Noor Example", "Sam Sample", "Li Wei"]),
+    ("1Noor Example, 2Sam Sample, 3Li Wei", ["Noor Example", "Sam Sample", "Li Wei"]),
+    ("Noor Example1,2Sam Sample1Li Wei3", ["Noor Example", "Sam Sample", "Li Wei"]),
+    ("Noor Examplea,b,∗, Sam Samplea, Li Weib", ["Noor Example", "Sam Sample", "Li Wei"]),          # Elsevier: the letter sticks to the name
+    ("NOOR EXAMPLE, SAM SAMPLE AND LI WEI", ["Noor Example", "Sam Sample", "Li Wei"]),
+    ("José Garc´ıa Márquez, Gon¸calo Sim˜oes, Ren ´e B´eart", ["José García Márquez", "Gonçalo Simões", "René Béart"]),      # accents torn off by the PDF
+    ("Jose\u0301 Garci\u0301a, Zoë Müller-Lüdenscheidt", ["José García", "Zoë Müller-Lüdenscheidt"]),
+    ("Noor Exam-\nple, Sam\n\nSample", ["Noor Example", "Sam Sample"]),
+    ("王伟1,李小明2,欧阳娜娜1", ["王伟", "李小明", "欧阳娜娜"]),
+    ("Metin And, Zoe Sand, Anders And-Lund, Jo van der Berg", ["Metin And", "Zoe Sand", "Anders And-Lund", "Jo van der Berg"]),
+    ("Anna Müller–Thurgau, Nguyễn Thế Anh, Kim In, Daan in 't Veld, J. R. R. Sample", ["Anna Müller–Thurgau", "Nguyễn Thế Anh", "Kim In", "Daan in 't Veld", "J. R. R. Sample"]),
+    ("JOSÉ GARCÍA, ZOË MULLER", ["José García", "Zoë Muller"]),
+    ("Pha.m Minh Anh, Le Thi . Hoa, Lê Văn Lô. c, Phan Ngo. c Minh, Pham Thu. y, O.lá Ade", ["Phạm Minh Anh", "Le Thị Hoa", "Lê Văn Lộc", "Phan Ngọc Minh", "Pham Thụy", "Ọlá Ade"]),      # torn off from below
+    ("´Alvaro Sample, Ana Mu˜noz", ["Álvaro Sample", "Ana Muñoz"]),
+    ("Xiaohua(Michael) Xuan‡§, William “Bill” Smith, Yu-Chiang (Frank) Wang", ["Xiaohua(Michael) Xuan", 'William "Bill" Smith', "Yu-Chiang (Frank) Wang"]),
+    ("Lukasz Kaiser, Søren Ødegård", ["Łukasz Kaiser", "Søren Ødegård"]),                               # the stroke is lost
+    ("Ana Munoz, Li Wei, Jos ˜ e Garc ´ ´ıa, Jurgen Sch ¨ afer ¨", ["Ana Muñoz", "Li Wei", "José García", "Jürgen Schäfer"]),      # put down elsewhere in the line
+    ("Mădălina Ionut, , Dan Ilies, , Åsa Öberg", ["Mădălina Ionuț", "Dan Ilieș", "Åsa Öberg"]),
+    ("Md. Rahman, Ma. del Carmen Ruiz, St. John Smith", ["Md. Rahman", "Ma. del Carmen Ruiz", "St. John Smith"]),
+    ("Mª José García, M.ª Dolores Pérez", ["Mª José García", "M.ª Dolores Pérez"]),
+    ("J.R.R. Sample, J.Ö. Arık, J.-P. Sample", ["J.R.R. Sample", "J.Ö. Arık", "J.-P. Sample"]),
+    ("佐々木 太郎1, 김민진2", ["佐々木 太郎", "김민진"]),
+    ("Li Wei, Li Weiming", ["Li Wei", "Li Weiming"])])
+def test_every_printed_name_is_found(printed, names):
+    d = doc_of(f"A study of tasks\n\n{printed}\n\nAbstract\n\nTasks differ.")
+    assert printed_authors(d, names[::-1]) == names
+
+
+@pytest.mark.parametrize("printed, reply, shown", [
+    ("Example Noor ‡ Rodríguez Sam § Nguyen Duc Thang", ["Noor Example", "Sam Rodríguez", "Duc Thang Nguyen"], ["Example Noor", "Rodríguez Sam", "Nguyen Duc Thang"]),
+    ("Doe, Jane; Sample, Sam", ["Jane Doe", "Sam Sample"], ["Jane Doe", "Sam Sample"]),
+    ("Li Wei Chen Yang Ho Min", ["Chen Wei", "Ho Yang"], []),                                           # halves of two people
+    ("The CMS Collaboration, Gemini Team, Noor Example", ["The CMS Collaboration", "Gemini Team", "Noor Example"], ["Noor Example"])])      # nobody can sign as a group
+def test_family_names_first_and_groups(printed, reply, shown):
+    assert printed_authors(doc_of(f"A study of tasks\n\n{printed}\n\nAbstract\n\nTasks differ."), reply) == shown
+
+
+@pytest.mark.parametrize("printed, reply, shown", [
+    ("José García", "Jose Garcia", "José García"),
+    ("Ana Muller", "Ana Müller", "Ana Muller"),
+    ("Hervé LEGER", "Hervé Léger", "Hervé LEGER"),
+    ("Ana MUÑOZ", "Ana Munoz", "Ana MUÑOZ"),
+    ("Ahmet YILMAZ", "Ahmet Yılmaz", "Ahmet YILMAZ"),
+    ("Ştefan Popescu", "Ștefan Popescu", "Ştefan Popescu"),
+    ("J.Ö. Muster", "J.O. Muster", "J.Ö. Muster"),
+    ("김민진", "김민지", "김민진"),
+    ("Łukasz Kaiser", "Lukasz Kaiser", "Łukasz Kaiser"),
+    ("NOOR EXAMPLE", "Noor Example", "Noor Example"),                                                 # the same letters: the usual way of writing
+    ("José\nGarcía", "Jose Garcia", "José García")])
+def test_a_name_is_shown_as_the_paper_prints_it(printed, reply, shown):
+    assert printed_authors(doc_of(f"A study of tasks\n\n{printed}, Li Wei\n\nAbstract\n\nTasks differ."), [reply, printed, "Li Wei"]) == [shown, "Li Wei"]      # and once
+
+
+def test_the_best_place_decides_how_a_name_is_shown():
+    cover = doc_of("JOSE GARCIA\n\nA study of tasks\n\nJosé García and Li Wei\n\nAbstract")
+    assert printed_authors(cover, ["José García", "Li Wei"]) == ["José García", "Li Wei"]
+    mail = doc_of("A study\n\nJosé García and Li Wei\n\njose.garcia@uni.es\n\nAbstract")
+    assert printed_authors(mail, ["Jose Garcia", "Li Wei"]) == ["José García", "Li Wei"]
+    partly = doc_of("A study\n\nJürgen Schäfer, Jos´e Garc´ıa\n\nAbstract")
+    assert printed_authors(partly, ["Jurgen Schafer", "José García"]) == ["Jürgen Schäfer", "José García"]      # torn accents beside one name say nothing against the other
+    junior = doc_of("A study\n\nJohn Smith, Jr., Li Wei and Robert Brown, III\n\nAbstract")
+    assert printed_authors(junior, ["John Smith, Jr.", "Li Wei", "Robert Brown III"]) == ["John Smith Jr.", "Li Wei", "Robert Brown III"]
+
+
+def test_nobody_else_gets_into_the_list_of_names():
+    d = Document(["A study\n\nNoor Example*, Sam Sample† and Li Wei\n\nAbstract\n\nTasks differ.\n\n1 Introduction\n\nAs Ada Cited et al. and Bob Cited showed."])
+    d.headings = [(d.text.index("1 Introduction"), "1 Introduction")]
+    assert printed_authors(d, ["Ada Cited", "Bob Cited", "Ada Cited et al.", "Noor Exam", "am Sample"]) == []                         # cited, or not a whole name
+    assert printed_authors(d, ["Noor Example*", "Noor Example", "Sam Sample†", "Li Wei"]) == ["Noor Example", "Sam Sample", "Li Wei"]       # without marks, and once
+    both = doc_of("A study\n\nNoor Example, Sam Sample and Li Wei\n\nAbstract")
+    assert printed_authors(both, "Noor Example, Sam Sample and Li Wei") == printed_authors(both, ["Noor Example, Sam Sample", "Sam Sample and Li Wei"]) == []       # two people in one entry
+    damaged = doc_of("A study\n\nJosé Garc´ıa, Li Wei\n\nAbstract")
+    assert printed_authors(damaged, ["José Garc´ıa", "Li Wei"]) == ["Li Wei"]                                                    # not in a damaged spelling
+    assert printed_authors(doc_of("A study\n\nNoor Example\nSam Sample\n\nAbstract"), "Noor Example\nSam Sample") == []
+    joined = doc_of("A study\n\nNOOR EXAMPLE, SAM SAMPLE, AND LI WEI · Kim Later · Bo Later\n\nAbstract")
+    assert printed_authors(joined, ["SAM SAMPLE, AND LI WEI", "AND LI WEI", "SAM SAMPLE AND LI WEI", "Kim Later · Bo Later", "Noor Example et al."]) == []
+    assert printed_authors(doc_of("A study\n\nNoor Example⁎, Sam Sampleᵃ\n\nAbstract"), ["Noor Example⁎", "Noor Example", "Sam Sampleᵃ"]) == ["Noor Example"]
+    assert printed_authors(doc_of("A study\n\nPha.m Minh Anh, Le Thi . Hoa\n\nAbstract"), ["Pha.m Minh Anh", "Le Thi . Hoa"]) == []
+    assert printed_authors(doc_of("A study\n\nLê Văn Lô. c, Hoang Thi .\n\nAbstract"), ["Lê Văn Lô. c", "Hoang Thi ."]) == []
+    long = "A" * 50 + " " + "B" * 50
+    assert printed_authors(doc_of(f"A study\n\nWu, {long}, Kim\n\nAbstract"), ["Wu", long, "Kim"]) == ["Kim"]
+    for line in ("Anonymous Authors", "Anonymous Author(s)", "Anonymous ACL submission", "Anonymous CVPR 2027 submission"):
+        assert printed_authors(doc_of(f"A study\n\n{line}\n\nUnder review\n\nAbstract\n\nAda Cited."), [line, "Under review", "Ada Cited"]) == []
+    assert printed_authors(doc_of("A study Anonymous Authors Abstract As Ada Cited showed, tasks differ."), ["Ada Cited"]) == []
+    assert printed_authors(doc_of("A study\n\nAuthor names withheld\n\nUnder review\n\nAbstract"), ["Author names withheld", "Under review"]) == []
+    for first, heading in (("Preprint", "1 Introduction and Related Work"), ("Preprint", "Introduction & Background"), ("Preprint", "General Introduction"), ("Abstract", "1 Motivation")):
+        text = f"A study\n\nNoor Example\n\n{first}\n\nTasks differ.\n\n{heading}\n\nThe idea goes back to Ada Cited. Many followed."
+        d = doc_of(text)
+        d.headings = [(text.index(first), first), (text.index(heading), heading)]
+        assert printed_authors(d, ["Noor Example", "Ada Cited"]) == ["Noor Example"], heading
+    for heading in ("1 Introduction", "Introduction", "1 General Introduction", "1 Introduction and Background"):               # a paper without a readable front page
+        d = doc_of(f"{heading}\n\nThe idea goes back to Ada Cited. Many followed.")
+        d.headings = [(0, heading)]
+        assert printed_authors(d, ["Ada Cited"]) == [], heading
+    titled = doc_of("Introduction and Validation of a Tool\n\nNoor Example\n\nAbstract\n\nTasks differ.")
+    titled.headings = [(0, "Introduction and Validation of a Tool"), (titled.text.index("Abstract"), "Abstract")]
+    assert printed_authors(titled, ["Noor Example"]) == ["Noor Example"]                                                         # a title is no introduction
+    named = doc_of("A study\n\nNoor Example\n\nAbstract\n\nPosts by anonymous authors differ.")
+    assert printed_authors(named, ["Noor Example"]) == ["Noor Example"]                                                          # the word in the abstract is no sign
+
+
+def test_the_model_is_asked_for_the_names(paper, tmp_path):
+    fake = Fake()
+    read(paper, tmp_path, fake)
+    task = fake.asked["1-check"]
+    assert '"authors"' in task and "Anonymous Authors" in task and "only cited" in task
+    assert '"authors"' in (tmp_path / "check-this.md").read_text(encoding="utf-8")                 # and the organiser can correct them
 
 
 def test_facets_come_from_the_table(paper, tmp_path):

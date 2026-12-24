@@ -12,12 +12,13 @@ import hashlib
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace as Plain
 from typing import Callable, Optional
 
-from .document import CannotRead, Document, calculate, figure, has_symbols, numbers, read_pdf
+from .document import CannotRead, Document, _bare, calculate, figure, has_symbols, numbers, read_pdf
 from .importance import claim_weights, rank_topics
 from .llm import MODELS, READS_PAPERS, Model, NoUsableReply, Unavailable, data, together
 from .model import NEVER_IN_GROUPS, Graph, _loop
@@ -49,8 +50,11 @@ class NotSuitable(Exception):
 
 CHECK = """Is this a research paper that reports the authors' own empirical, quantitative study: measurements, experiments, surveys or data analysis with numbers as results?
 Use "yes", "no" (for example only theory, only interviews without numbers, a review, an opinion, a manual, a form) or "unsure". You see the opening, the headings and the closing.
-Reply: {"verdict": "yes", "reason": "one sentence", "title": "the paper's title exactly as printed"}
+"authors": the names of this paper's own authors as printed under or near its title, in that order, one name per entry, without the numbers, marks, degrees or affiliations beside it. Copy each name as printed: keep its words in the printed order, also where the family name comes first. People only, no group or collaboration.
+Put accents right that the PDF tore off: Garc´ıa is García. Leave out names that are only cited, and editors, reviewers and supervisors. An empty list if none are printed, for example "Anonymous Authors".
+Reply: {"verdict": "yes", "reason": "one sentence", "title": "the paper's title exactly as printed", "authors": ["First name Last name"]}
 """
+OPENING = 1500                                             # words from the start of the paper that this question sees
 PROPOSE = """List the choices that this paper's conclusions depend on most: a design choice, an assumption, a definition, a measure, a comparison or a sample.
 Give up to 10, the one the conclusions depend on most first. Give at least 5 if the paper has that many.
 
@@ -279,6 +283,74 @@ def _list(x) -> list:
     return x if isinstance(x, list) else [x] if x else []
 
 
+def _letters(text: str) -> list[tuple[str, int]]:
+    """The letters of a name and where each stands. Accents, spaces, hyphens and points do not count: many PDFs tear them off ("Garc´ıa")."""
+    return [(x, i) for i, c in enumerate(text.translate(PLAIN)) for x in unicodedata.normalize("NFKD", c).lower()
+            if not (x.isspace() or unicodedata.category(x) in ("Mn", "Sk", "Pd", "Cf") or x in ".'’‘ʼˆˇ()\"“”")]
+
+
+PLAIN = str.maketrans("ıłŁđĐøØ", "ilLdDoO")                       # many PDFs lose the stroke of "Łukasz"
+NICKNAME = re.compile(r"""(?<=[^\W\d_])\s?[("“‘'][^\W\d_][\w.-]*(?: [\w.-]+)?[)"”’']\s?(?=[^\W\d_])""")      # "Wei (Wendy) Chen"
+BESIDE = " *∗⁎⋆†‡§¶‖♠♣♥♦✉#,;¹²³⁰⁴⁵⁶⁷⁸⁹"                       # marks that belong to a footnote or an affiliation
+NO_NAME = re.compile(r"(?i:anonym|\bet al\b|\bauthors?\b|\bunder review\b|\b(?:collaborations?|consortium|group|team|committee|network|initiative|project|university|institute)\b)|(?:^|\s)(?:and|AND)\s|\s(?:and|AND)$|\s·|·\s|[ˆˇ]")      # nobody, a group, or two people in one entry
+TORN = re.compile("[´`ˆ˜¨ˇ˘˙˚¸˝˛¯]")                            # accents beside their letter: the PDF tore them off
+INTRODUCTION = re.compile(r"(?i)(?:general )?introduction(?:[.:]|\s(?:and|&)\s.*)?")
+SUFFIX = re.compile(r",(?=\s+(?:Jr|Sr|II|III|IV)\b)")            # "John Smith, Jr." is one person
+ANONYMOUS = re.compile(r"(?i)\banonymous\s+(?:author|(?:\S+\s+){0,3}submission)")
+
+
+def _odd(name: str) -> bool:
+    """A name holds letters, accents, spaces, hyphens, points and apostrophes. Figures, footnote marks and loose accents do not belong to it."""
+    return any(unicodedata.category(c)[0] not in "LM" and c not in " -‐‑–.'’‘·" or unicodedata.decomposition(c).startswith("<super>")
+               for c in re.sub(r"\bM\.?ª(?=\s)", "M", NICKNAME.sub(" ", name)))                 # "Mª José" is María José
+
+
+def _point(name: str) -> bool:
+    """An accent below its letter comes out of some PDFs as a point: "Pha.m", "Thi . Hoa", "Ngo. c". Initials and short forms ("J.R.", "Md. Rahman") are no sign of it."""
+    return bool(re.search(r"\s\.(?!\S)|[^\W\d_]{2}\.\s(?:ch?|n[gh]?|[mptiyua])(?![^\W\d_])", name)) or any(m[1].islower() for m in re.finditer(r"[^\W\d_]\.([^\W\d_ª])", name))
+
+
+def _spelling(text: str) -> str:
+    return re.sub(r"[\W_]", "", unicodedata.normalize("NFKC", text).casefold())
+
+
+def printed_authors(doc: Document, names) -> list[str]:
+    """The names that really stand above the introduction, in the paper's order. An author picks theirs from this list, or types it.
+    A name that is lost costs a moment of typing. A wrong one would put somebody else on a report, so in doubt we leave it out."""
+    opening = re.match(rf"\s*(?:\S+\s+){{0,{OPENING}}}", doc.text).end()
+    start, end = doc.part("abstract")[0]                                 # it starts at 0 if we do not know where it begins
+    text = doc.text[:min([opening, end if start else opening, *(a for a, h in doc.headings
+                                                                   if INTRODUCTION.fullmatch(_bare(h)) and (a or h != _bare(h) or " " not in h))])]      # at 0, more than one word is a title
+    if ANONYMOUS.search(text[:start or None]):
+        return []
+    text = SUFFIX.sub("", unicodedata.normalize("NFC", text))
+    letters, found = _letters(text), {}
+    flat = "".join(x for x, _ in letters)
+    for name in (SUFFIX.sub("", " ".join(n.split())).strip(BESIDE) for n in _list(names) if isinstance(n, str) and "\n" not in n.strip()):
+        if not _letters(name) or not (3 if name.isascii() else 2) <= len(name) <= 100 or NO_NAME.search(name) or _odd(name) or _point(name):
+            continue
+        words = name.split()
+        for k in range(len(words)):                                      # as given, or with the family name first: "Doe Jane", "Doe, Jane"
+            key = ",?".join(re.escape("".join(x for x, _ in _letters(" ".join(part)))) for part in (words[k:], words[:k]) if part)
+            if places := [(a, b) for m in re.finditer(key, flat) for a, b in [(letters[m.start()][1], letters[m.end() - 1][1] + 1)]
+                          if not k or not (re.search(r"[^\W\d_]\s$", text[:a][-2:]) and re.match(r"\s[^\W\d_]", text[b:b + 2]))]:      # not the halves of two people
+                break
+        for a, b in sorted(places, key=lambda p: " ".join(text[p[0]:p[1]].split()) != name):      # first where it is printed just like this, then in order
+            # a whole name: no letter beside it, except one small letter of an affiliation ("Noor Examplea,b")
+            if not text[max(0, a - 1):a].isalpha() and (not text[b:b + 1].isalpha() or re.match(r"[a-z](?![^\W\d_])", text[b:])):
+                # shown as the paper prints it, unless the PDF damaged it there: then the model's spelling is the better one
+                printed = " ".join(text[a:b].split())
+                damaged = (TORN.search(text[max(0, a - 2):b + 2]) or _point(text[a:b + 2]) or _odd(printed) or re.search(r"[-‐]\s", text[a:b])
+                           # torn off and put down elsewhere on the page. A PDF loses accents and never adds them, so the reply must have more of them
+                           or TORN.search(text) and len(unicodedata.normalize("NFD", name)) > len(unicodedata.normalize("NFD", printed))
+                           or re.search("[łŁđĐ]", name) and printed.translate(PLAIN) == printed      # "Lukasz" for "Łukasz"
+                           or name[-1] in "șțȘȚ" and text[b:b + 1] == "," or not 2 <= len(printed) <= 100)      # Romanian: the comma below comes out after the letter
+                shown = name if damaged or _spelling(name) == _spelling(printed) else printed
+                found.setdefault("".join(x for x, _ in _letters(shown)), (a, shown))
+                break
+    return [name for _, name in sorted(found.values())]
+
+
 def read_paper(document: Document, model: Model, folder, log: Callable = print, unsure: Callable[[str], bool] = lambda reason: False,
                begin: Callable[[str], None] = lambda step: None) -> Graph:
     """Reads one paper and fills the folder. `unsure` is asked when the model cannot tell whether we support this kind of paper. `begin` hears of every step as it starts."""
@@ -288,7 +360,7 @@ def read_paper(document: Document, model: Model, folder, log: Callable = print, 
     log(f"Reading {len(doc.pages)} pages, {doc.words} words of main text, with {model.kind.id} on {model.kind.host}.")
 
     words, headings = doc.text[:doc.main_end].split(), " | ".join(h for _, h in doc.headings)[:3000]
-    kind = steps.ask("1-check", CHECK + data("paper", f"{' '.join(words[:1500])}\n[...]\nHEADINGS: {headings}\n[...]\n{' '.join(words[-300:])}"),
+    kind = steps.ask("1-check", CHECK + data("paper", f"{' '.join(words[:OPENING])}\n[...]\nHEADINGS: {headings}\n[...]\n{' '.join(words[-300:])}"),
                      lambda r: [] if r["verdict"] in ("yes", "no", "unsure") and r["reason"] else ["verdict must be yes, no or unsure, with a reason"], effort="none")
     if kind["verdict"] == "no" or kind["verdict"] == "unsure" and not unsure(kind["reason"]):
         raise NotSuitable(f"This does not look like an empirical, quantitative research paper, the only kind we can read so far. {kind['reason']}")
@@ -298,6 +370,7 @@ def read_paper(document: Document, model: Model, folder, log: Callable = print, 
         lambda: steps.ask("2-choices", PROPOSE + paper, lambda r: [] if r["choices"] and all(c["choice"].strip() for c in r["choices"]) else ["give at least one choice"], empty={"choices": []}),
         lambda: steps.ask("3-graph", GRAPH + paper, _graph_format, should=lambda r: _graph_errors(doc, r))])
     draft = _Draft(doc, title, raw)
+    draft.authors = printed_authors(doc, kind.get("authors"))
     listed = lambda *kinds: "\n".join(f"{n['id']} ({n['type']}, topic {draft.topic_of.get(n['id'], '?')}): {n['text']}" for n in draft.nodes.values() if n["type"] in (kinds or LETTER))
     topics = data("topics", "\n".join(f"{t['id']}: {t['name']}" for t in draft.topics))
     if choices := [c["choice"].strip() for c in proposed["choices"]][:10]:
@@ -733,7 +806,7 @@ class _Draft:
             elif shown := [s["basis"] for s in N[c["node"]]["swaps"] if s["claim"] == c["claim"] and s["basis"] != "reasoned" and s["effect"] != "unknown"]:
                 c["link"] = min(shown)                     # "calculated" before "reported"
         return Graph.model_validate({
-            "title": quote(self.title), "words": self.doc.words, "choices": self.choices, "topics": self._topics(sorted(nodes, key=lambda n: n["at"])), "groups": list(self.groups.values()),
+            "title": quote(self.title), "authors": self.authors, "words": self.doc.words, "choices": self.choices, "topics": self._topics(sorted(nodes, key=lambda n: n["at"])), "groups": list(self.groups.values()),
             "edges": [{"source": s, "relation": r, "target": t} for s, r, t in edges],
             "inconsistencies": [{"text": x["text"], "nodes": found} for x in self.odd if (found := [i for i in x["nodes"] if i in N])],
             "nodes": [{**{k: n[k] for k in ("id", "type", "subtype", "text", "status", "attached_to", "phrase_to", "phrase_ing")}, "facets": self._facets(n), "places": list(n["places"]),
@@ -803,11 +876,12 @@ No question is built on these unless nothing else is left.
 
 ## How to correct the graph
 
-Edit `graph.json` in this folder.
+Edit `graph.json` in this folder. If this paper is already open in PaperViva, stop PaperViva and start it again afterwards. An interview that has begun keeps the old version.
 
 - Wrong main claims: set `"claim_weights"`, for example `{{"C1": "headline", "C2": "secondary"}}`. Name every claim.
 - Wrong calculation: change its `"basis"` to `"reasoned"`. It then no longer affects the order of the questions.
 - A statement the paper does make: change `"meaning": "unclear"` to `"confirmed"`.
+- Names missing or wrong in the list on the start page: change `"authors"`, for example `["First Last", "First Last"]`. If it is empty, authors type their name.
 - When you are done: set `"reviewed_by_person"` to `true`. Reports then say that a person checked the graph.
 """
 

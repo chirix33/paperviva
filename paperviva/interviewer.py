@@ -115,7 +115,7 @@ class Interviewer:
     def __init__(self, graph: Graph, paper: str, model: Model, store: Optional[Path] = None):
         """`store`: where the first questions for the organiser's graph page are kept."""
         self.graph, self.model, self.store, self.lock = graph, model, store, Lock()
-        self.mark = hashlib.sha256(graph.model_dump_json().encode()).hexdigest()
+        self.mark = hashlib.sha256(graph.model_dump_json(exclude={"authors"}).encode()).hexdigest()
         self.paper, self.passages = words(paper), [flat(x) for x in paper.split("\n\n") if x.strip()]
         self.think = "none"                                 # hidden reasoning was no more accurate on our test answers, and three times slower
         self.pool, self.ready = ThreadPoolExecutor(6), {}         # questions written while the author is still answering

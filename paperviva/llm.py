@@ -93,6 +93,11 @@ def _spent(log: Path) -> float:
     return total
 
 
+def _whole(text: str) -> str:
+    """Half an emoji cannot be saved. It would end a reading after it was paid for."""
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 class Model:
     """ask() sends one task and returns an object that passed `check`, or raises Unavailable or NoUsableReply."""
 
@@ -136,7 +141,9 @@ class Model:
                     found = (r.get("choices") or [{}])[0]
                     if r.get("error") or not found or found.get("error"):
                         raise RuntimeError(str(r.get("error") or found.get("error") or "no reply")[:200])
-                    text, use = found["message"].get("content") or "", r.get("usage") or {}
+                    said, use = found.get("message"), r.get("usage") or {}
+                    text = (said.get("content") if isinstance(said, dict) else said) or ""
+                    text = _whole(text if isinstance(text, str) else json.dumps(text))
                     self._write({"tag": tag, "model": r.get("model"), "host": r.get("provider"), "id": r.get("id"), "finish": found.get("finish_reason"),
                                  "in": use.get("prompt_tokens"), "out": use.get("completion_tokens"), "cost": use.get("cost"),
                                  "seconds": round(monotonic() - began, 1), "effort": effort, "request": messages, "reply": text})
@@ -167,6 +174,7 @@ class Model:
             text, cut = self._call(f"{tag}#{n}" if n else tag, messages, effort, most, seconds)
             try:
                 found = json.loads(re.sub(r"^\s*```(?:json)?|```\s*$", "", text.strip()))
+                found = json.loads(_whole(json.dumps(found, ensure_ascii=False)))
                 errors = check(found) if isinstance(found, dict) else ["the reply must be one JSON object"]
             except json.JSONDecodeError as e:
                 errors = [f"the reply is not valid JSON ({e})" + ("; it was cut off, so be shorter" if cut else "")]

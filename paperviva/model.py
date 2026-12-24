@@ -137,6 +137,7 @@ class Inconsistency(Strict):
 
 class Graph(Strict):
     title: str
+    authors: list[str] = []                              # as printed at the start of the paper. Empty: anonymous, or not found
     words: int = Field(ge=0)
     kinds: list[str] = ["empirical_quantitative"]
     reviewed_by_person: bool = False

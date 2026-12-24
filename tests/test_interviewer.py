@@ -69,6 +69,20 @@ def model(tmp_path, monkeypatch, replies, **options):
     return Model("qwen", tmp_path / "log.jsonl", send=send, wait=0, **options), sent
 
 
+def test_half_an_emoji_does_not_stop_a_reading(tmp_path, monkeypatch):
+    m, _ = model(tmp_path, monkeypatch, [answer('{"name": "Noor \\ud83d", "whole": "\\ud83d\\ude00"}'), answer('{"name": "Noor \ud83d"}')])
+    first, second = m.ask("t", "task", lambda d: []), m.ask("t", "task", lambda d: [])
+    assert first == {"name": "Noor \ufffd", "whole": "\U0001f600"} and second == {"name": "Noor \ufffd"}
+    json.dumps([first, second], ensure_ascii=False).encode("utf-8")                    # it can be saved
+
+
+def test_a_reply_that_is_not_a_text_is_repaired_and_paid_for(tmp_path, monkeypatch):
+    empty = answer("")
+    empty["choices"][0]["message"] = None
+    m, sent = model(tmp_path, monkeypatch, [answer([{"type": "text", "text": "{}"}]), empty, answer('{"a": 1}')])
+    assert m.ask("t", "task", lambda d: []) == {"a": 1} and len(sent) == 3 and m.spent == pytest.approx(.003)
+
+
 def test_a_reply_that_fails_the_check_is_sent_back_for_repair(tmp_path, monkeypatch):
     m, sent = model(tmp_path, monkeypatch, [answer("no json"), answer('{"x": 1}'), answer('```json\n{"x": 2}\n```')])
     assert m.ask("t", "task", lambda d: [] if d["x"] == 2 else ["x must be 2"]) == {"x": 2}
@@ -496,6 +510,19 @@ def test_the_authors_name_is_never_sent(tmp_path):
     i.begin("Noor Example", SAVED.scope)
     i.reply(1, "answer", "Something.")
     assert a.model.seen and not any("Noor" in t for _, t in a.model.seen)
+
+
+def test_the_list_of_authors_goes_to_no_model_and_costs_nothing(tmp_path):
+    from paperviva.papercheck import PaperReader
+    named = GRAPH.model_copy(update={"authors": ["Noor Example", "Sam Sample"]})
+    a = Interviewer(named, read("manuscript.txt"), Fake(reading={"kind": "answer", "found": []}, second={"kind": "answer", "found": []}))
+    assert a.mark == ai().mark                                                # adding names must not throw away the first questions, which were paid for
+    i = Interview(tmp_path, named, a)
+    i.begin("Noor Example", SAVED.scope)
+    i.reply(1, "answer", "Something.")
+    a.model.name = "x"
+    PaperReader(read("manuscript.txt"), a.model).check(i.record)
+    assert any(tag == "points" for tag, _ in a.model.seen) and not any(n in t for _, t in a.model.seen for n in ("Noor", "Sam Sample"))
 
 
 def test_a_question_never_puts_words_in_the_authors_mouth():

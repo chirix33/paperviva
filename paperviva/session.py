@@ -138,7 +138,7 @@ class Interview:
                 raise Refused("This interview has already started.")
             author = " ".join(_clean(author).split())
             if not 0 < len(author) <= 100:
-                raise Refused("Please type your name.")
+                raise Refused("Please give your name.")
             ranking = self._ranking(entries)
             checklists = self._checklists([(r.topic, r.focus, r.types, ()) for r in ranking], entries)
             self._save(self._go_on(start(author, self.graph, entries, ranking, checklists, self._settings())))
@@ -266,7 +266,7 @@ class Interview:
                 return view | {"step": "unavailable"}
             if not self.record:
                 topics = sorted(self.graph.topics, key=lambda t: t.pages[:1] or [10**6])       # page order, never by importance (7.5)
-                return view | {"step": "scope", "roles": ROLES, "topics": [{"id": t.id, "name": t.name, "pages": t.pages} for t in topics]}
+                return view | {"step": "scope", "authors": self.graph.authors, "roles": ROLES, "topics": [{"id": t.id, "name": t.name, "pages": t.pages} for t in topics]}
             f = facts(self.record)
             if f.closed:
                 return view | {"step": "finished"}

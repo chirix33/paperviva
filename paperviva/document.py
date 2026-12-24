@@ -6,6 +6,7 @@ always returns words exactly as they stand in that text, never as somebody typed
 from __future__ import annotations
 
 import ast
+import ctypes
 import re
 import unicodedata
 from bisect import bisect_right
@@ -17,6 +18,10 @@ from typing import Optional
 
 import pypdfium2 as pdfium
 
+FRONT = 4                                                 # pages at the start where the names of the authors can stand
+ABOVE = dict(zip("´`ˆ˜¨ˇ˘˙˚˝¯", "\u0301\u0300\u0302\u0303\u0308\u030c\u0306\u0307\u030a\u030b\u0304"))      # accents that some PDFs draw beside their letter
+BELOW = {"¸": "\u0327", "˛": "\u0328", ".": "\u0323", ",": "\u0326"}
+CORK = "ĂĄĆČĎĚĘĞĹĽŁŃŇŊŐŔŘŚŠŞŤŢŰŮŸŹŽŻĲİđ§ăąćčďěęğĺľłńňŋőŕřśšşťţűůÿźžż"      # the letters 128 to 188 of older TeX fonts, which do not say what they are
 CUT = "\x02"                                              # pdfium puts this where a word was split at a line end
 LIGATURES = {chr(c): unicodedata.normalize("NFKC", chr(c)) for c in range(0xFB00, 0xFB07)}
 SAME = str.maketrans({**dict.fromkeys("‐‑‒–—―−", "-"), **dict.fromkeys("‘’‚‛′`´", "'"), **dict.fromkeys("“”„‟″«»", '"')})
@@ -259,7 +264,8 @@ def read_pdf(source) -> Document:
             raise CannotRead("This PDF is locked with a password. Save a copy without the password and try again.") from None
         raise CannotRead("This file is damaged or is not a PDF, so it cannot be opened.") from None
     try:
-        raw = [pdf[i].get_textpage().get_text_bounded() for i in range(len(pdf))]
+        pages = [pdf[i].get_textpage() for i in range(len(pdf))]
+        raw = [_accents_inside(_with_accents(p, p.get_text_bounded())) if i < FRONT else p.get_text_bounded() for i, p in enumerate(pages)]
     except pdfium.PdfiumError:
         raise CannotRead("A page of this PDF is damaged, so the text cannot be read.") from None
     finally:
@@ -267,6 +273,87 @@ def read_pdf(source) -> Document:
     if (count := _words(raw)) < 20 or count < 15 * len(raw):
         raise CannotRead("This PDF has no text that a computer can read. It is probably a scan. Run text recognition (OCR) on it first.")
     return tidy(raw)
+
+
+def _together(letter: str, accents: list[str]) -> str:
+    """One letter with its accents, or nothing if there is no such letter. The circumflex and the breve come first: "ế"."""
+    marks = sorted(((ABOVE | BELOW)[a] for a in accents), key=lambda m: m not in "\u0302\u0306")
+    one = unicodedata.normalize("NFC", {"ı": "i", "ȷ": "j"}.get(letter, letter) + "".join(marks))
+    return one if len(one) == 1 else ""
+
+
+def _raised(page, i: int) -> bool:
+    """A smaller letter that stands higher than the one before it: the mark of an affiliation or a footnote."""
+    raw, x, y, before = pdfium.raw, ctypes.c_double(), ctypes.c_double(), ctypes.c_double()
+    large, small = raw.FPDFText_GetFontSize(page, i - 1), raw.FPDFText_GetFontSize(page, i)
+    return bool(small < .85 * large and raw.FPDFText_GetCharOrigin(page, i - 1, x, before) and raw.FPDFText_GetCharOrigin(page, i, x, y)
+                and .15 * large < y.value - before.value < large)
+
+
+def _over(page, i: int) -> bool:
+    """Something is drawn here, and it lies on the next letter. A real space has no height."""
+    (l, b, r, t), (L, B, R, T) = page.get_charbox(i), page.get_charbox(i + 1)
+    return t > b and L - .3 * (T - B) <= l and r <= R + .3 * (T - B) and B < b and t < T
+
+
+def _with_accents(page, text: str) -> str:
+    """Many PDFs draw an accent as a sign of its own, and the text then says "Moller ¨". Where it stands on the page shows which letter it belongs to: "Möller"."""
+    signs = [chr(pdfium.raw.FPDFText_GetUnicode(page, i)) for i in range(page.count_chars())]
+    if any("\x80" <= s <= "\xbc" and pdfium.raw.FPDFText_HasUnicodeMapError(page, i) == 1 for i, s in enumerate(signs)):
+        real = lambda s: re.sub("[\x80-\x9f]|(?<=[^\\W\\d_])[\xa0-\xbc](?=[^\\W\\d_])", lambda m: CORK[ord(m[0]) - 128], s)
+        text, signs = real(text), list(real("".join(signs)))
+    marks: dict[int, list[int]] = {}
+    for i, sign in enumerate(signs):
+        if sign not in ABOVE and sign not in BELOW:
+            continue
+        best, (left, bottom, right, top) = None, page.get_charbox(i)
+        for j in range(max(0, i - 6), i) if sign in ".," else range(max(0, i - 200), min(len(signs), i + 201)):      # a point under a letter comes right after it
+            if not signs[j].isalpha() or signs[j] in ABOVE or sign == "," and signs[j] not in "sStT":
+                continue
+            l, b, r, t = page.get_charbox(j)
+            middle, gap, high = (left + right) / 2, bottom - t if sign in ABOVE else b - top, t - b
+            if l <= middle <= r and (0 if sign in ".," else -.4 * high) <= gap <= high and (not best or abs(middle - (l + r) / 2) < best[0]):
+                best = abs(middle - (l + r) / 2), j
+        if best:
+            marks.setdefault(best[1], []).append(i)
+    raised = [i for i in range(2, len(signs)) if signs[i].isalpha() and signs[i - 1].isalpha() and signs[i - 2].isalpha() and _raised(page, i)]
+    strokes = [i + 1 for i, s in enumerate(signs[:-1]) if s == " " and signs[i + 1] in "lL" and pdfium.raw.FPDFText_HasUnicodeMapError(page, i) == 1 and _over(page, i)]
+    if not marks and not raised and not strokes:
+        return text
+    at, k = {}, 0                                         # where each sign stands in `text`, which has other spaces
+    for i, sign in enumerate(signs):
+        if sign.isspace() or not sign.isprintable():
+            continue
+        while k < len(text) and (text[k].isspace() or not text[k].isprintable()):
+            k += 1
+        if text[k:k + 1] == sign:
+            at[i], k = k, k + 1
+    out, whole = list(text), []
+    for i in raised:                                      # "Noor Example" with a small a above the line is not "Noor Examplea"
+        if i in at:
+            out[at[i]] = " " + out[at[i]]
+    for j in strokes:                                     # "Kiko la": older TeX fonts keep the stroke of "ł" where others have the space
+        if j in at:
+            out[at[j]] = {"l": "ł", "L": "Ł"}[signs[j]]
+            whole.append(j)
+    for j, own in marks.items():
+        one = _together(signs[j], [signs[i] for i in own])
+        if one and j in at and all(i in at for i in own):
+            out[at[j]] = one
+            whole.append(j)
+            for i in own:
+                out[at[i]] = ""
+    loose = {i for own in marks.values() for i in own}
+    for j in whole:                                       # "GONÇ ALVES": the loose accent made it look like two words
+        l, b, r, t = page.get_charbox(j)
+        for side in (range(j + 1, len(signs)), range(j - 1, -1, -1)):
+            k = next((k for k in side if k in at and k not in loose), None)
+            if k is not None and signs[k].isalpha():
+                L, B, R, T = page.get_charbox(k)
+                if max(L - r, l - R) < .2 * (t - b) and min(t, T) > max(b, B):
+                    a, z = sorted((at[j], at[k]))
+                    out[a + 1:z] = ["" if c.isspace() else c for c in out[a + 1:z]]
+    return "".join(out)
 
 
 def _words(raw: list[str]) -> int:
@@ -282,9 +369,16 @@ def read_text(raw: bytes) -> Document:
         raise CannotRead("What alphaXiv sent looks like a summary of this paper and not like its own words, so we cannot use it. Please add the PDF instead.")
     if _words(pages) < 100:
         raise CannotRead("alphaXiv did not send the text of this paper. Please try again later, or add the PDF instead.")
-    document = tidy(pages)
+    document = tidy([_accents_inside(p) if i < FRONT else p for i, p in enumerate(pages)])
     document.paged = sure
     return document
+
+
+def _accents_inside(text: str) -> str:
+    """alphaXiv, and some PDFs, have such an accent directly before its letter: "Koji´c"."""
+    for _ in range(2):                                    # Vietnamese letters can have two
+        text = re.sub(r"((?<=[^\W\d_])`|[´ˆ˜¨ˇ˘˙˚˝¯¸˛])([^\W\d_ˆˇ])", lambda m: _together(m[2], [m[1]]) or m[0], text)
+    return text
 
 
 def _split_pages(text: str) -> tuple[list[str], bool]:
